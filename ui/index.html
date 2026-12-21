@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rewind</title>
+<style>
+:root{
+  --bg:#0e0f13; --panel:#15171d; --panel2:#1b1e26; --line:#262a35; --line2:#323746;
+  --text:#e9ebf1; --muted:#8b91a3; --dim:#5d6375;
+  --accent:#ff4d5e; --accent2:#ff7180; --ok:#3ddc97; --sel:#5b8cff;
+  --r:10px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:14px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none;overflow:hidden}
+button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line2);
+  border-radius:8px;padding:7px 14px;cursor:pointer;transition:background .12s,border-color .12s}
+button:hover{background:#232733;border-color:#3d4356}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.primary:hover{background:var(--accent2);border-color:var(--accent2)}
+button.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+button.ghost:hover{color:var(--text);background:var(--panel2)}
+button.danger:hover{border-color:#a63a47;color:#ffb3bc}
+.spacer{flex:1}
+
+/* top bar */
+header{height:56px;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+.logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;letter-spacing:.2px}
+.logo i{width:14px;height:14px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px #2a1418, 0 0 0 5px #e9ebf1}
+.pill{display:flex;align-items:center;gap:8px;padding:5px 12px;border-radius:99px;background:var(--panel2);
+  border:1px solid var(--line);color:var(--muted);font-size:12.5px}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.pill.rec .dot{background:var(--accent);animation:pulse 1.6s infinite}
+.pill.err{color:#ffb3bc;border-color:#5a2730}
+.pill.err .dot{background:#ff9a3d}
+@keyframes pulse{50%{opacity:.35}}
+kbd{font:600 11px/1 ui-monospace,Consolas,monospace;background:#262a35;border:1px solid #363b4b;border-bottom-width:2px;
+  padding:2px 6px;border-radius:5px;color:var(--text)}
+
+main{height:calc(100% - 56px);position:relative}
+.view{position:absolute;inset:0;overflow:auto}
+.hidden{display:none!important}
+
+/* library */
+.toolbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:16px 24px;
+  background:linear-gradient(var(--bg) 75%,transparent)}
+.toolbar h1{font-size:20px;margin:0 6px 0 0;font-weight:650}
+.count{color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px;padding:4px 24px 32px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;
+  transition:transform .12s,border-color .12s}
+.card:hover{border-color:var(--line2);transform:translateY(-2px)}
+.card.sel{border-color:var(--sel);box-shadow:0 0 0 1px var(--sel)}
+.thumb{position:relative;aspect-ratio:16/9;background:#0a0b0e center/cover no-repeat}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.card:focus-visible{outline:2px solid var(--sel);outline-offset:2px}
+.dur{position:absolute;right:8px;bottom:8px;background:#000c;padding:2px 7px;border-radius:6px;font-size:12px;font-weight:600}
+.tags{position:absolute;left:8px;bottom:8px;display:flex;gap:6px}
+.tag{background:#000c;padding:2px 7px;border-radius:6px;font-size:11.5px;color:#cfd3de}
+.tag.sent{color:var(--ok)}
+.check{position:absolute;top:8px;left:8px;width:26px;height:26px;padding:0;border-radius:7px;display:grid;place-items:center;
+  background:#000a;border:1.5px solid #ffffff90;color:transparent;font-size:15px;opacity:0;transition:opacity .12s}
+.card:hover .check,.card.sel .check,.selecting .check{opacity:1}
+.card.sel .check{background:var(--sel);border-color:var(--sel);color:#fff}
+.meta{padding:10px 12px 12px}
+.meta .title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta .sub{color:var(--muted);font-size:12.5px;margin-top:2px}
+.empty{margin:12vh auto;text-align:center;color:var(--muted);max-width:420px}
+.empty .big{font-size:18px;color:var(--text);font-weight:600;margin:14px 0 6px}
+.empty .ring{width:58px;height:58px;margin:auto;border-radius:50%;border:3px solid var(--line2);display:grid;place-items:center}
+.empty .ring i{width:22px;height:22px;border-radius:50%;background:var(--accent)}
+
+/* editor */
+#editor{display:flex;flex-direction:column;padding:14px 24px 20px;gap:12px;overflow:hidden}
+.ed-head{display:flex;align-items:center;gap:10px}
+#title{flex:1;max-width:560px;font:600 17px "Segoe UI Variable Display","Segoe UI",sans-serif;color:var(--text);
+  background:transparent;border:1px solid transparent;border-radius:8px;padding:6px 10px;user-select:text}
+#title:hover{border-color:var(--line)}
+#title:focus{outline:none;border-color:var(--sel);background:var(--panel)}
+.saved{color:var(--dim);font-size:12.5px}
+.stage{flex:1;min-height:0;background:#000;border-radius:var(--r);display:grid;place-items:center;overflow:hidden;position:relative}
+.stage video{max-width:100%;max-height:100%;display:block}
+.bigplay{position:absolute;width:68px;height:68px;border-radius:50%;background:#000a;border:none;font-size:24px;padding:0;
+  display:grid;place-items:center;opacity:0;transition:opacity .15s}
+.stage:hover .bigplay.show{opacity:1}
+.transport{display:flex;align-items:center;gap:12px}
+#play{width:42px;height:36px;padding:0;font-size:15px}
+.time{font:500 13px ui-monospace,Consolas,monospace;color:var(--muted)}
+.time b{color:var(--text);font-weight:600}
+.timeline{position:relative;height:46px;background:var(--panel);border:1px solid var(--line);border-radius:8px;cursor:pointer;
+  background-image:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),#ffffff0d calc(10% - 1px) 10%)}
+.tl-sel{position:absolute;top:0;bottom:0;background:#ff4d5e26;border-top:2px solid var(--accent);border-bottom:2px solid var(--accent)}
+.tl-out{position:absolute;top:0;bottom:0;background:#0009;pointer-events:none}
+.handle{position:absolute;top:-1px;bottom:-1px;width:14px;margin-left:-7px;background:var(--accent);border-radius:5px;cursor:ew-resize;z-index:2;
+  display:grid;place-items:center}
+.handle::after{content:"";width:2px;height:16px;background:#fff9;border-radius:2px}
+.playhead{position:absolute;top:-6px;bottom:-6px;width:2px;margin-left:-1px;background:#fff;pointer-events:none;z-index:3;border-radius:2px}
+.playhead::before{content:"";position:absolute;top:0;left:-5px;border:6px solid transparent;border-top-color:#fff}
+.hint{color:var(--dim);font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
+.bottom{display:flex;gap:14px;align-items:stretch}
+.mixer{flex:1;display:flex;gap:14px}
+.track{flex:1;display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px}
+.track .name{font-weight:600;width:92px}
+.track .name small{display:block;color:var(--muted);font-weight:400;font-size:11.5px}
+.mute{width:34px;height:30px;padding:0;font-size:14px}
+.mute.on{background:#3a1d22;border-color:#6d2c37;color:#ff9aa5}
+input[type=range]{flex:1;accent-color:var(--accent);height:4px;cursor:pointer}
+.vol{width:44px;text-align:right;color:var(--muted);font:500 12.5px ui-monospace,Consolas,monospace}
+.actions{display:flex;align-items:center;gap:10px}
+
+/* toast */
+#toast{position:fixed;right:20px;bottom:20px;max-width:420px;background:#20232d;border:1px solid var(--line2);border-left:3px solid var(--sel);
+  padding:12px 16px;border-radius:9px;box-shadow:0 10px 30px #0008;transform:translateY(20px);opacity:0;transition:.18s;pointer-events:none;z-index:9}
+#toast.show{transform:none;opacity:1}
+#toast.err{border-left-color:var(--accent)}
+#toast.good{border-left-color:var(--ok)}
+::-webkit-scrollbar{width:10px}::-webkit-scrollbar-thumb{background:#2a2e3a;border-radius:10px;border:2px solid var(--bg)}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><i></i>Rewind</div>
+  <div class="pill" id="pill"><span class="dot"></span><span id="pillText">Starting…</span></div>
+  <div class="spacer"></div>
+  <button class="ghost" id="saveNow" title="Save the last clip right now">Save clip now</button>
+  <button class="ghost" id="openClips">Clips folder</button>
+  <button class="ghost" id="openReady">"Ready for Medal" folder</button>
+</header>
+<main>
+  <section class="view" id="library">
+    <div class="toolbar">
+      <h1>Clips</h1><span class="count" id="count"></span>
+      <div class="spacer"></div>
+      <span class="count" id="selInfo"></span>
+      <button class="ghost" id="selAll">Select all</button>
+      <button class="danger hidden" id="delSel">Delete</button>
+      <button class="primary" id="sendSel" disabled>Send to Medal</button>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="empty hidden" id="empty">
+      <div class="ring"><i></i></div>
+      <div class="big">No clips yet</div>
+      Rewind is always keeping the last <span class="clipLen">2 minutes</span>.<br>
+      Press <kbd class="hk">F8</kbd> in game and it's saved here. Nothing is uploaded until you choose.
+    </div>
+  </section>
+
+  <section class="view hidden" id="editor">
+    <div class="ed-head">
+      <button class="ghost" id="back">← Clips</button>
+      <input id="title" spellcheck="false">
+      <span class="saved" id="savedNote"></span>
+      <div class="spacer"></div>
+      <button class="ghost" id="showFile">Show in folder</button>
+      <button class="danger" id="delOne">Delete</button>
+    </div>
+    <div class="stage" id="stage">
+      <video id="vid" muted playsinline preload="auto"></video>
+      <button class="bigplay show" id="bigplay">▶</button>
+    </div>
+    <div class="transport">
+      <button id="play" title="Play / pause (Space)">▶</button>
+      <span class="time"><b id="tCur">0:00.0</b> / <span id="tDur">0:00.0</span></span>
+      <div class="spacer"></div>
+      <span class="time">Clip: <b id="tTrim">0:00.0</b> <span id="tRange"></span></span>
+    </div>
+    <div class="timeline" id="tl">
+      <div class="tl-out" id="outL"></div><div class="tl-out" id="outR"></div>
+      <div class="tl-sel" id="tlSel"></div>
+      <div class="handle" id="hStart" title="Start"></div>
+      <div class="handle" id="hEnd" title="End"></div>
+      <div class="playhead" id="ph"></div>
+    </div>
+    <div class="hint"><span>Drag the red handles to trim</span><span><kbd>I</kbd> / <kbd>O</kbd> set start / end at the playhead</span>
+      <span><kbd>Space</kbd> play</span><span><kbd>←</kbd><kbd>→</kbd> seek</span><span>Edits save automatically and never change the original file</span></div>
+    <div class="bottom">
+      <div class="mixer">
+        <div class="track"><div class="name">Desktop<small>game &amp; PC sound</small></div>
+          <button class="mute" data-t="desk" title="Mute">🔊</button>
+          <input type="range" min="0" max="200" value="100" data-t="desk"><span class="vol" data-t="desk">100%</span></div>
+        <div class="track"><div class="name">Microphone<small>your voice</small></div>
+          <button class="mute" data-t="mic" title="Mute">🔊</button>
+          <input type="range" min="0" max="200" value="100" data-t="mic"><span class="vol" data-t="mic">100%</span></div>
+      </div>
+      <div class="actions">
+        <button id="resetEdit">Reset</button>
+        <button class="primary" id="sendOne">Send to Medal</button>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const enc = encodeURIComponent;
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// ---- bridge to Rewind ----
+const pending = new Map(); let nextId = 1;
+function call(cmd, args = {}) {
+  return new Promise((res, rej) => { const id = nextId++; pending.set(id, {res, rej});
+    window.ipc.postMessage(JSON.stringify({id, cmd, args})); });
+}
+window.__reply = (id, ok, data) => { const p = pending.get(id); if (!p) return; pending.delete(id); ok ? p.res(data) : p.rej(new Error(data)); };
+window.__event = (type, data) => {
+  if (type === 'clipSaved') { toast(`Saved “${data.replace(/\.mp4$/,'')}”`, 'good'); refresh(); }
+  if (type === 'error') toast(data, 'err');
+  if (type === 'progress') toast(data, '', 0);
+};
+
+let toastTimer;
+function toast(text, kind = '', ms = 3500) {
+  const t = $('#toast'); t.textContent = text; t.className = 'show ' + kind;
+  clearTimeout(toastTimer); if (ms) toastTimer = setTimeout(() => t.className = '', ms);
+}
+const fmt = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`; };
+const fmtShort = s => { s = Math.round(s || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const fmtSize = b => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
+const fmtDate = ms => new Date(ms).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
+const title = n => n.replace(/\.mp4$/i, '');
+
+// ---- status ----
+async function pollStatus() {
+  try {
+    const s = await call('status');
+    const pill = $('#pill');
+    $$('.hk').forEach(e => e.textContent = s.hotkey);
+    $$('.clipLen').forEach(e => e.textContent = s.clipSeconds % 60 ? s.clipSeconds + ' seconds' : (s.clipSeconds / 60) + ' minutes');
+    if (s.recording) { pill.className = 'pill rec';
+      $('#pillText').innerHTML = `Recording · ${fmtShort(s.buffered)} buffered · <kbd>${esc(s.hotkey)}</kbd> saves`; }
+    else if (s.error) { pill.className = 'pill err'; $('#pillText').textContent = 'Recorder restarting: ' + s.error.split('\n').pop().slice(0, 90); }
+    else { pill.className = 'pill'; $('#pillText').textContent = 'Starting recorder…'; }
+  } catch (e) {}
+}
+setInterval(pollStatus, 2000); pollStatus();
+
+// ---- library ----
+let clips = []; const selected = new Set();
+async function refresh() {
+  clips = await call('list');
+  for (const n of [...selected]) if (!clips.some(c => c.name === n)) selected.delete(n);
+  renderGrid();
+}
+function renderGrid() {
+  $('#count').textContent = clips.length ? `${clips.length} clip${clips.length > 1 ? 's' : ''}` : '';
+  $('#empty').classList.toggle('hidden', clips.length > 0);
+  $('#grid').classList.toggle('selecting', selected.size > 0);
+  $('#grid').innerHTML = clips.map(c => {
+    const e = c.edit, len = e ? e.end - e.start : c.duration;
+    const trimmed = e && (e.start > 0.05 || e.end < c.duration - 0.05);
+    return `<div class="card ${selected.has(c.name) ? 'sel' : ''}" data-name="${esc(c.name)}" role="button" tabindex="0" aria-label="${esc(title(c.name))}">
+      <div class="thumb"><img src="/thumb/${enc(c.name + '.jpg')}?v=${c.modified}" alt="" aria-hidden="true" loading="lazy" onerror="this.remove()">
+        <span class="dur">${fmtShort(len)}</span>
+        <div class="tags">${trimmed ? '<span class="tag">Trimmed</span>' : ''}${c.sent ? '<span class="tag sent">✓ Sent</span>' : ''}</div>
+        <button class="check" title="Select">✓</button></div>
+      <div class="meta"><div class="title">${esc(title(c.name))}</div><div class="sub">${fmtDate(c.modified)} · ${fmtSize(c.size)}</div></div></div>`;
+  }).join('');
+  const n = selected.size;
+  $('#selInfo').textContent = n ? `${n} selected` : '';
+  $('#sendSel').disabled = !n;
+  $('#sendSel').textContent = n ? `Send ${n} to Medal` : 'Send to Medal';
+  $('#delSel').classList.toggle('hidden', !n);
+  $('#selAll').textContent = n && n === clips.length ? 'Clear selection' : 'Select all';
+}
+$('#grid').addEventListener('click', e => {
+  const card = e.target.closest('.card'); if (!card) return;
+  const name = card.dataset.name;
+  if (e.target.closest('.check') || e.ctrlKey || e.shiftKey || selected.size) {
+    selected.has(name) ? selected.delete(name) : selected.add(name); renderGrid();
+  } else openEditor(name);
+});
+$('#grid').addEventListener('keydown', e => {
+  const card = e.target.closest('.card');
+  if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); card.click(); }
+});
+$('#selAll').onclick =() => { if (selected.size === clips.length) selected.clear(); else clips.forEach(c => selected.add(c.name)); renderGrid(); };
+$('#delSel').onclick = async () => {
+  if (!confirm(`Move ${selected.size} clip(s) to the Recycle Bin?`)) return;
+  try { await call('delete', {names: [...selected]}); selected.clear(); refresh(); toast('Moved to the Recycle Bin'); } catch (e) { toast(e.message, 'err'); }
+};
+async function sendToMedal(names) {
+  toast(`Preparing ${names.length} clip(s)…`, '', 0);
+  try {
+    const n = await call('sendToMedal', {names});
+    toast(`${n} clip(s) ready. Drag them from the folder that just opened into Medal to upload.`, 'good', 9000);
+    refresh();
+  } catch (e) { toast(e.message, 'err', 8000); }
+}
+$('#sendSel').onclick = () => { const names = [...selected]; selected.clear(); renderGrid(); sendToMedal(names); };
+$('#openClips').onclick = () => call('openFolder', {which: 'clips'});
+$('#openReady').onclick = () => call('openFolder', {which: 'ready'});
+$('#saveNow').onclick = async () => { toast('Saving clip…', '', 0); try { await call('saveNow'); } catch (e) { toast(e.message, 'err'); } };
+
+// ---- editor ----
+const vid = $('#vid');
+const tracks = {desk: new Audio(), mic: new Audio()};
+let actx, gains = {};
+let ed = null; // {name, duration, start, end, desk, mic, muted:{}}
+function audioGraph() {
+  if (actx) return;
+  actx = new AudioContext();
+  for (const k in tracks) { const g = actx.createGain(); actx.createMediaElementSource(tracks[k]).connect(g).connect(actx.destination); gains[k] = g; }
+}
+async function openEditor(name, at = 0) {
+  const c = clips.find(c => c.name === name); if (!c) return;
+  stop();
+  const e = c.edit || {start: 0, end: c.duration, desk: 1, mic: 1};
+  ed = {name, duration: c.duration, start: e.start, end: e.end || c.duration, desk: e.desk, mic: e.mic, muted: {desk: false, mic: false}};
+  $('#library').classList.add('hidden'); $('#editor').classList.remove('hidden');
+  $('#title').value = title(name); $('#savedNote').textContent = '';
+  vid.src = `/clip/${enc(name)}`; vid.currentTime = at;
+  try {
+    const p = await call('prepare', {name});
+    tracks.desk.src = `/cache/${enc(p.desk)}`; tracks.mic.src = `/cache/${enc(p.mic)}`;
+  } catch (err) { toast(err.message, 'err'); }
+  for (const k of ['desk', 'mic']) { const v = Math.round(ed[k] * 100); $(`input[data-t=${k}]`).value = v; }
+  applyVolumes(); drawTimeline();
+}
+vid.addEventListener('loadedmetadata', () => {
+  if (ed && isFinite(vid.duration) && Math.abs(vid.duration - ed.duration) > 0.5) {
+    if (ed.end >= ed.duration - 0.05) ed.end = vid.duration;
+    ed.duration = vid.duration; drawTimeline();
+  }
+});
+function backToLibrary() { stop(); flushSave(); ed = null; vid.removeAttribute('src'); vid.load();
+  for (const k in tracks) { tracks[k].removeAttribute('src'); tracks[k].load(); }
+  $('#editor').classList.add('hidden'); $('#library').classList.remove('hidden'); refresh(); }
+$('#back').onclick = backToLibrary;
+
+function applyVolumes() {
+  for (const k of ['desk', 'mic']) {
+    const v = ed.muted[k] ? 0 : ed[k];
+    if (gains[k]) gains[k].gain.value = v;
+    $(`.vol[data-t=${k}]`).textContent = Math.round(ed[k] * 100) + '%';
+    const b = $(`.mute[data-t=${k}]`); b.classList.toggle('on', ed.muted[k]); b.textContent = ed.muted[k] ? '🔇' : '🔊';
+  }
+}
+$$('input[type=range]').forEach(r => r.oninput = () => { ed[r.dataset.t] = r.value / 100; ed.muted[r.dataset.t] = false; applyVolumes(); queueSave(); });
+$$('.mute').forEach(b => b.onclick = () => { const k = b.dataset.t; ed.muted[k] = !ed.muted[k]; applyVolumes(); queueSave(); });
+
+// playback (video is silent; the two audio tracks play alongside it, mixed live)
+let playing = false;
+function play() {
+  if (!ed) return; audioGraph(); actx.resume();
+  if (vid.currentTime < ed.start || vid.currentTime >= ed.end - 0.05) seek(ed.start);
+  playing = true; vid.play();
+  for (const k in tracks) { tracks[k].currentTime = vid.currentTime; tracks[k].play().catch(() => {}); }
+  $('#play').textContent = '❚❚'; $('#bigplay').classList.remove('show');
+}
+function stop() {
+  playing = false; vid.pause(); for (const k in tracks) tracks[k].pause();
+  $('#play').textContent = '▶'; $('#bigplay').classList.add('show');
+}
+function seek(t) {
+  if (!ed) return; t = Math.min(Math.max(0, t), ed.duration);
+  vid.currentTime = t; for (const k in tracks) if (tracks[k].src) tracks[k].currentTime = t;
+  drawTimeline();
+}
+$('#play').onclick = $('#bigplay').onclick = () => playing ? stop() : play();
+vid.onclick = () => playing ? stop() : play();
+
+function tick() {
+  if (ed) {
+    if (playing) {
+      if (vid.currentTime >= ed.end) { stop(); seek(ed.start); }
+      for (const k in tracks) {
+        const a = tracks[k];
+        if (a.src && Math.abs(a.currentTime - vid.currentTime) > 0.06) a.currentTime = vid.currentTime;
+      }
+    }
+    drawPlayhead();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// timeline
+const pct = t => (ed.duration ? t / ed.duration * 100 : 0) + '%';
+function drawPlayhead() { $('#ph').style.left = pct(vid.currentTime); $('#tCur').textContent = fmt(vid.currentTime); }
+function drawTimeline() {
+  if (!ed) return;
+  $('#hStart').style.left = pct(ed.start); $('#hEnd').style.left = pct(ed.end);
+  $('#tlSel').style.left = pct(ed.start); $('#tlSel').style.width = `calc(${pct(ed.end)} - ${pct(ed.start)})`;
+  $('#outL').style.left = 0; $('#outL').style.width = pct(ed.start);
+  $('#outR').style.left = pct(ed.end); $('#outR').style.right = 0;
+  $('#tDur').textContent = fmt(ed.duration);
+  $('#tTrim').textContent = fmt(ed.end - ed.start);
+  const trimmed = ed.start > 0.05 || ed.end < ed.duration - 0.05;
+  $('#tRange').textContent = trimmed ? `(${fmt(ed.start)} – ${fmt(ed.end)})` : '(full length)';
+  drawPlayhead();
+}
+const tl = $('#tl');
+const timeAt = x => { const r = tl.getBoundingClientRect(); return Math.min(Math.max(0, (x - r.left) / r.width), 1) * ed.duration; };
+let drag = null;
+tl.addEventListener('pointerdown', e => {
+  if (!ed) return; tl.setPointerCapture(e.pointerId);
+  drag = e.target.id === 'hStart' ? 'start' : e.target.id === 'hEnd' ? 'end' : 'seek';
+  move(e);
+});
+tl.addEventListener('pointermove', e => drag && move(e));
+tl.addEventListener('pointerup', () => { if (drag && drag !== 'seek') queueSave(); drag = null; });
+function move(e) {
+  const t = timeAt(e.clientX);
+  if (drag === 'start') { ed.start = Math.min(t, ed.end - 0.5); seek(ed.start); }
+  else if (drag === 'end') { ed.end = Math.max(t, ed.start + 0.5); seek(ed.end); }
+  else seek(t);
+  drawTimeline();
+}
+
+// keyboard
+document.addEventListener('keydown', e => {
+  if (!ed || e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); playing ? stop() : play(); }
+  else if (k === 'i') { ed.start = Math.min(vid.currentTime, ed.end - 0.5); drawTimeline(); queueSave(); }
+  else if (k === 'o') { ed.end = Math.max(vid.currentTime, ed.start + 0.5); drawTimeline(); queueSave(); }
+  else if (k === 'arrowleft') { e.preventDefault(); seek(vid.currentTime - (e.shiftKey ? 5 : 1)); }
+  else if (k === 'arrowright') { e.preventDefault(); seek(vid.currentTime + (e.shiftKey ? 5 : 1)); }
+  else if (k === 'escape') backToLibrary();
+});
+
+// edits save themselves
+let saveTimer = null;
+function currentEdit() {
+  const vol = k => ed.muted[k] ? 0 : ed[k];
+  const isDefault = ed.start <= 0.05 && ed.end >= ed.duration - 0.05 && vol('desk') === 1 && vol('mic') === 1;
+  return isDefault ? null : {start: ed.start, end: ed.end, desk: vol('desk'), mic: vol('mic')};
+}
+function queueSave() { clearTimeout(saveTimer); $('#savedNote').textContent = 'Saving…'; saveTimer = setTimeout(flushSave, 400); }
+async function flushSave() {
+  if (!saveTimer || !ed) return; clearTimeout(saveTimer); saveTimer = null;
+  const edit = currentEdit();
+  try { await call('saveEdit', {name: ed.name, edit}); $('#savedNote').textContent = 'Edit saved';
+    const c = clips.find(c => c.name === ed.name); if (c) c.edit = edit; }
+  catch (e) { $('#savedNote').textContent = ''; toast(e.message, 'err'); }
+}
+$('#resetEdit').onclick = () => {
+  ed.start = 0; ed.end = ed.duration; ed.desk = ed.mic = 1; ed.muted = {desk: false, mic: false};
+  $$('input[type=range]').forEach(r => r.value = 100); applyVolumes(); drawTimeline(); queueSave();
+};
+$('#sendOne').onclick = async () => { await flushSave(); sendToMedal([ed.name]); };
+$('#showFile').onclick = () => call('showInFolder', {name: ed.name});
+$('#delOne').onclick = async () => {
+  if (!confirm('Move this clip to the Recycle Bin?')) return;
+  const n = ed.name; stop(); vid.removeAttribute('src'); vid.load();
+  try { await call('delete', {names: [n]}); toast('Moved to the Recycle Bin'); backToLibrary(); } catch (e) { toast(e.message, 'err'); }
+};
+// rename
+const titleEl = $('#title');
+titleEl.addEventListener('keydown', e => { if (e.key === 'Enter') titleEl.blur(); if (e.key === 'Escape') { titleEl.value = title(ed.name); titleEl.blur(); } });
+titleEl.addEventListener('blur', async () => {
+  if (!ed || titleEl.value.trim() === title(ed.name)) return;
+  await flushSave();
+  const at = vid.currentTime; stop();
+  vid.removeAttribute('src'); vid.load(); for (const k in tracks) { tracks[k].removeAttribute('src'); tracks[k].load(); }
+  try { const n = await call('rename', {name: ed.name, title: titleEl.value}); clips = await call('list'); openEditor(n, at); }
+  catch (e) { toast(e.message, 'err'); titleEl.value = title(ed.name); openEditor(ed.name, at); }
+});
+
+refresh();
+</script>
+</body>
+</html>

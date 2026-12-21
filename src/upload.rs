@@ -1,0 +1,382 @@
+//! Uploading to Medal and Streamable.
+//!
+//! Medal has no public upload API: this follows what Medal's own desktop app does
+//! (see docs/medal-upload.md). Streamable's upload endpoint is undocumented but
+//! long-standing. Logins are kept in Windows Credential Manager, never in files.
+
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+
+use crate::util;
+
+const MEDAL_API: &str = "https://api-v2.medal.tv";
+const MEDAL_CRED: &str = "Rewind/Medal";
+const STREAMABLE_CRED: &str = "Rewind/Streamable";
+/// Medal's catch-all, non-game category (used when the game isn't known to Medal).
+const MEDAL_DEFAULT_CATEGORY: &str = "3_6Tqqmcd";
+const USER_AGENT: &str = concat!("Rewind/", env!("CARGO_PKG_VERSION"));
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Reports upload progress (0..1) as the body is read.
+struct Progress<'a, R> {
+    inner: R,
+    sent: u64,
+    total: u64,
+    last: f64,
+    cb: &'a dyn Fn(f64),
+}
+
+impl<R: Read> Read for Progress<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.sent += n as u64;
+        let p = self.sent as f64 / self.total.max(1) as f64;
+        if p - self.last >= 0.01 || p >= 1.0 {
+            self.last = p;
+            (self.cb)(p.min(1.0));
+        }
+        Ok(n)
+    }
+}
+
+fn read_json(mut r: ureq::http::Response<ureq::Body>) -> (u16, Value) {
+    let status = r.status().as_u16();
+    let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+fn api_error(what: &str, status: u16, body: &Value) -> anyhow::Error {
+    let msg = body["errorMessage"].as_str().or(body["message"].as_str()).or(body["error"].as_str()).unwrap_or("");
+    match status {
+        401 | 403 => anyhow!("{what}: not signed in or not allowed ({status}). Sign in again in Settings. {msg}"),
+        413 => anyhow!("{what}: the file is too big for this site"),
+        429 => anyhow!("{what}: too many requests, try again in a few minutes"),
+        _ => anyhow!("{what} failed ({status}) {msg}"),
+    }
+}
+
+// ======================= Medal =======================
+
+pub enum SignIn {
+    Done { user: String },
+    NeedsCode { challenge: String, factors: Vec<String> },
+}
+
+struct Medal {
+    agent: ureq::Agent,
+    user_id: String,
+    key: String,
+    client_id: String,
+}
+
+pub fn medal_account() -> Option<String> {
+    util::cred_read(MEDAL_CRED).map(|(u, _)| u)
+}
+
+pub fn medal_sign_out() {
+    util::cred_delete(MEDAL_CRED);
+}
+
+fn medal_post(agent: &ureq::Agent, path: &str, client_id: &str, auth: Option<(&str, &str)>, body: &Value) -> Result<(u16, Value)> {
+    let mut req = agent
+        .post(format!("{MEDAL_API}{path}"))
+        .header("accept", "application/json")
+        .header("content-type", "application/json")
+        .header("X-Medal-Client-ID", client_id);
+    if let Some((u, k)) = auth {
+        req = req.header("x-authentication", format!("{u},{k}"));
+    }
+    let r = req.send(body.to_string().as_bytes()).context("couldn't reach Medal")?;
+    Ok(read_json(r))
+}
+
+fn medal_finish_sign_in(v: &Value) -> Result<SignIn> {
+    if v["mfaRequired"].as_bool() == Some(true) {
+        let challenge = v["challengeToken"].as_str().unwrap_or("").to_string();
+        let factors = v["allowedFactors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        return Ok(SignIn::NeedsCode { challenge, factors });
+    }
+    let user = v["userId"].as_str().map(String::from).or(v["userId"].as_i64().map(|n| n.to_string()));
+    let key = v["key"].as_str().or(v["auth"]["key"].as_str());
+    match (user, key) {
+        (Some(u), Some(k)) => {
+            if !util::cred_write(MEDAL_CRED, &u, k) {
+                bail!("signed in, but Windows Credential Manager refused to store the login");
+            }
+            let name = v["userName"].as_str().or(v["user"]["userName"].as_str()).unwrap_or(&u).to_string();
+            Ok(SignIn::Done { user: name })
+        }
+        _ => bail!("Medal sent an answer Rewind doesn't understand"),
+    }
+}
+
+/// Sign in with the email (or username) and password of a Medal account.
+/// The password is sent to Medal only and never stored.
+pub fn medal_sign_in(login: &str, password: &str, client_id: &str) -> Result<SignIn> {
+    let body = if login.contains('@') { json!({ "email": login, "password": password }) } else { json!({ "userName": login, "password": password }) };
+    let (st, v) = medal_post(&agent(), "/authentication", client_id, None, &body)?;
+    if st >= 400 {
+        let msg = v["errorMessage"].as_str().unwrap_or("wrong login or password");
+        bail!("Medal sign-in failed: {msg}");
+    }
+    medal_finish_sign_in(&v)
+}
+
+/// Second step when the account has two-factor sign-in on.
+pub fn medal_verify_code(challenge: &str, code: &str, recovery: bool, client_id: &str) -> Result<SignIn> {
+    let a = agent();
+    let path = if recovery { "/authentication/mfa/verify/recovery" } else { "/authentication/mfa/verify/totp" };
+    let (st, v) = medal_post(&a, path, client_id, None, &json!({ "challengeToken": challenge, "code": code.trim() }))?;
+    if st >= 400 {
+        bail!("that code didn't work: {}", v["errorMessage"].as_str().unwrap_or("try again"));
+    }
+    let (st, v) = medal_post(&a, "/authentication/complete", client_id, None, &json!({ "challengeToken": challenge }))?;
+    if st >= 400 {
+        bail!("Medal sign-in failed: {}", v["errorMessage"].as_str().unwrap_or("try again"));
+    }
+    medal_finish_sign_in(&v)
+}
+
+impl Medal {
+    fn load(client_id: &str) -> Result<Self> {
+        let (user_id, key) = util::cred_read(MEDAL_CRED).ok_or_else(|| anyhow!("sign in to Medal first (Settings → Sharing)"))?;
+        Ok(Self { agent: agent(), user_id, key, client_id: client_id.into() })
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<(u16, Value)> {
+        medal_post(&self.agent, path, &self.client_id, Some((&self.user_id, &self.key)), body)
+    }
+
+    fn get(&self, path: &str) -> Result<(u16, Value)> {
+        let r = self
+            .agent
+            .get(format!("{MEDAL_API}{path}"))
+            .header("accept", "application/json")
+            .header("X-Medal-Client-ID", &self.client_id)
+            .header("x-authentication", format!("{},{}", self.user_id, self.key))
+            .call()
+            .context("couldn't reach Medal")?;
+        Ok(read_json(r))
+    }
+
+    /// Find Medal's category for a game name; only an exact name match counts.
+    fn find_game(&self, game: &str) -> Option<(String, Option<String>)> {
+        let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let want = norm(game);
+        if want.is_empty() {
+            return None;
+        }
+        let q: String = game.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let (st, v) = self.get(&format!("/categories/search?q={q}&context=MAIN_SEARCH&limit=10")).ok()?;
+        if st >= 400 {
+            return None;
+        }
+        let items = v["items"].as_array().or(v.as_array())?;
+        items.iter().find_map(|it| {
+            let id = it["categoryId"].as_str()?;
+            let name = it["categoryName"].as_str().or(it["name"].as_str()).unwrap_or("");
+            let alt = it["alternativeName"].as_str().unwrap_or("");
+            if norm(name) == want || (!alt.is_empty() && norm(alt) == want) {
+                let slug = it["slug"].as_str().or(it["categorySlug"].as_str()).map(String::from);
+                Some((id.to_string(), slug))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn upload(&self, file: &Path, title: &str, game: Option<&str>, duration: f64, public: bool, progress: &dyn Fn(f64)) -> Result<String> {
+        let size = std::fs::metadata(file)?.len();
+        let (category, slug, risk) = match game.and_then(|g| self.find_game(g)) {
+            Some((id, slug)) => (id, slug, 0),
+            None => (MEDAL_DEFAULT_CATEGORY.to_string(), None, 1),
+        };
+
+        // 1. Create the clip on Medal.
+        let (st, content) = self.post(
+            "/users/@me/content",
+            &json!({
+                "categoryId": category,
+                "videoLengthSeconds": duration,
+                "localContentUrl": file.to_string_lossy(),
+                "contentTitle": title,
+                "contentDescription": "",
+                "contentType": 21,
+                "clientId": self.client_id,
+                "tags": [],
+                "userSaved": 0,
+                "risk": risk,
+                "metadata": {},
+                "layers": [],
+                "privacy": 3,
+            }),
+        )?;
+        if st >= 400 {
+            return Err(api_error("creating the clip on Medal", st, &content));
+        }
+        let content_id = content["contentId"].as_str().map(String::from).or(content["contentId"].as_i64().map(|n| n.to_string())).ok_or_else(|| anyhow!("Medal didn't return a clip id"))?;
+        let delete = || {
+            let _ = self.agent.delete(format!("{MEDAL_API}/content/{content_id}")).header("X-Medal-Client-ID", &self.client_id).header("x-authentication", format!("{},{}", self.user_id, self.key)).call();
+        };
+        let result = (|| -> Result<()> {
+            // 2. Ask where to put the file.
+            let (st, res) = self.post(&format!("/uploads/content?contentId={content_id}"), &json!({ "resumable": true, "contentLength": size, "contentType": "video/mp4" }))?;
+            if st >= 400 {
+                return Err(api_error("starting the Medal upload", st, &res));
+            }
+            let signed = res["signedUrl"].as_str().ok_or_else(|| anyhow!("Medal didn't return an upload address"))?;
+            let task = res["taskId"].as_str().map(String::from).or(res["taskId"].as_i64().map(|n| n.to_string()));
+
+            // 3. Open a resumable upload session on Google Cloud Storage.
+            let r = self
+                .agent
+                .post(signed)
+                .header("x-goog-resumable", "start")
+                .header("content-type", "video/mp4")
+                .header("content-length", "0")
+                .send_empty()
+                .context("couldn't reach Medal's storage")?;
+            let session = r.headers().get("location").and_then(|v| v.to_str().ok()).map(String::from);
+            let st = r.status().as_u16();
+            let session = session.ok_or_else(|| anyhow!("Medal's storage refused the upload ({st})"))?;
+
+            // 4. Send the file.
+            let crc = crc32c_file(file)?;
+            let f = std::fs::File::open(file)?;
+            let mut body = Progress { inner: f, sent: 0, total: size, last: 0.0, cb: progress };
+            let r = self
+                .agent
+                .put(&session)
+                .header("content-length", size.to_string())
+                .header("content-range", format!("bytes 0-{}/{}", size.saturating_sub(1), size))
+                .send(ureq::SendBody::from_reader(&mut body))
+                .context("the upload was interrupted")?;
+            let st = r.status().as_u16();
+            if st != 200 && st != 201 {
+                bail!("Medal's storage rejected the file ({st})");
+            }
+            let remote = r.headers().get("x-goog-hash").and_then(|v| v.to_str().ok()).and_then(|h| h.split(',').find_map(|p| p.trim().strip_prefix("crc32c=").map(String::from)));
+            let local = b64(&crc.to_be_bytes());
+            if let Some(remote) = remote {
+                if remote != local {
+                    bail!("the uploaded file was damaged on the way (checksum mismatch), try again");
+                }
+            }
+            // 5. Confirm the checksum so Medal starts processing.
+            if let Some(task) = task {
+                let (st, v) = self.post(&format!("/tasks/{task}/checksum"), &json!({ "crc32c": local }))?;
+                if st >= 400 {
+                    return Err(api_error("finishing the Medal upload", st, &v));
+                }
+            }
+            // 6. Make it watchable by link (unlisted) or by everyone.
+            let (st, v) = self.post(&format!("/content/{content_id}"), &json!({ "privacy": if public { 0 } else { 1 } }))?;
+            if st >= 400 {
+                return Err(api_error("publishing the clip", st, &v));
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            delete();
+            return Err(e);
+        }
+        Ok(match slug {
+            Some(s) => format!("https://medal.tv/games/{s}/clips/{content_id}"),
+            None => format!("https://medal.tv/clips/{content_id}"),
+        })
+    }
+}
+
+pub fn medal_upload(file: &Path, title: &str, game: Option<&str>, duration: f64, public: bool, client_id: &str, progress: &dyn Fn(f64)) -> Result<String> {
+    Medal::load(client_id)?.upload(file, title, game, duration, public, progress)
+}
+
+fn crc32c_file(path: &Path) -> Result<u32> {
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut crc = 0u32;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        crc = crc32c::crc32c_append(crc, &buf[..n]);
+    }
+    Ok(crc)
+}
+
+// ======================= Streamable =======================
+
+/// Free Streamable accounts take files up to 250 MB and 10 minutes.
+pub const STREAMABLE_MAX_MB: f64 = 250.0;
+pub const STREAMABLE_MAX_SECS: f64 = 600.0;
+
+pub fn streamable_account() -> Option<String> {
+    util::cred_read(STREAMABLE_CRED).map(|(u, _)| u)
+}
+
+pub fn streamable_sign_out() {
+    util::cred_delete(STREAMABLE_CRED);
+}
+
+fn basic(user: &str, pass: &str) -> String {
+    format!("Basic {}", b64(format!("{user}:{pass}").as_bytes()))
+}
+
+/// Check the login and keep it in Credential Manager (Streamable only accepts
+/// the password itself, so it has to be stored).
+pub fn streamable_sign_in(email: &str, password: &str) -> Result<()> {
+    let r = agent().get("https://api.streamable.com/me").header("authorization", basic(email, password)).call().context("couldn't reach Streamable")?;
+    let st = r.status().as_u16();
+    if st == 401 || st == 403 {
+        bail!("Streamable didn't accept that email and password");
+    }
+    if !util::cred_write(STREAMABLE_CRED, email, password) {
+        bail!("Windows Credential Manager refused to store the login");
+    }
+    Ok(())
+}
+
+pub fn streamable_upload(file: &Path, title: &str, progress: &dyn Fn(f64)) -> Result<String> {
+    let (user, pass) = util::cred_read(STREAMABLE_CRED).ok_or_else(|| anyhow!("sign in to Streamable first (Settings → Sharing)"))?;
+    let size = std::fs::metadata(file)?.len();
+    let boundary = format!("----RewindBoundary{:x}", util::qpc_hns());
+    let clean_title: String = title.chars().filter(|c| !c.is_control() && *c != '"').collect();
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n{clean_title}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.mp4\"\r\nContent-Type: video/mp4\r\n\r\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    let total = head.len() as u64 + size + tail.len() as u64;
+    let f = std::fs::File::open(file)?;
+    let chained = std::io::Cursor::new(head.into_bytes()).chain(f).chain(std::io::Cursor::new(tail.into_bytes()));
+    let mut body = Progress { inner: chained, sent: 0, total, last: 0.0, cb: progress };
+    let r = agent()
+        .post("https://api.streamable.com/upload")
+        .header("authorization", basic(&user, &pass))
+        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header("content-length", total.to_string())
+        .send(ureq::SendBody::from_reader(&mut body))
+        .context("the upload was interrupted")?;
+    let (st, v) = read_json(r);
+    if st >= 400 {
+        return Err(api_error("Streamable upload", st, &v));
+    }
+    let code = v["shortcode"].as_str().ok_or_else(|| anyhow!("Streamable didn't return a link"))?;
+    Ok(format!("https://streamable.com/{code}"))
+}

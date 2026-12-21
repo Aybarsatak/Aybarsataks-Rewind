@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.pdb
+*.log
+# Never commit local data, clips, tokens or settings
+config.json
+library.json
+*.mp4
+*.ts
