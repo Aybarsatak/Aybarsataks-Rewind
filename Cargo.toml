@@ -2,6 +2,7 @@
 name = "rewind"
 version = "2.0.0"
 description = "Aybarsatak's Rewind: lightweight instant-replay clipper for Windows"
+license = "MIT"
 edition = "2021"
 
 [dependencies]

@@ -61,6 +61,7 @@ Building from source
   (e.g. the gyan.dev "full" build) next to the exe or on PATH:
       cargo build --release
 
-FFmpeg
+License
+  Aybarsatak's Rewind is released under the MIT License (see LICENSE).
   ffmpeg.exe in the release is the FFmpeg "full" build from www.gyan.dev, licensed under the
   GPL v3 (see FFmpeg-LICENSE.txt and FFmpeg-SOURCE.txt). Rewind runs it as a separate program.
