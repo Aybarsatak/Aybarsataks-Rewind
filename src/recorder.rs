@@ -429,7 +429,9 @@ impl Engine {
             }
             c.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]);
             for (i, t) in tracks.iter().enumerate() {
+                // MP4 keeps track names in the handler name; other formats use the title.
                 c.arg(format!("-metadata:s:a:{i}")).arg(format!("title={}", t.label));
+                c.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={}", t.label));
                 c.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
             }
             let dur = spans[gi].2;

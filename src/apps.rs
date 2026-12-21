@@ -168,11 +168,30 @@ pub fn audio_apps(own_pid: u32) -> Vec<AudioApp> {
     out
 }
 
-/// The app in front when a clip is saved (usually the game), for auto-tagging.
+/// Does the window cover its whole monitor (exclusive or borderless fullscreen)?
+/// Games run like that; a maximized browser or chat app doesn't (it leaves the taskbar).
+unsafe fn is_fullscreen(hwnd: HWND) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT::default();
+    if GetWindowRect(hwnd, &mut r).is_err() {
+        return false;
+    }
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+        return false;
+    }
+    let m = mi.rcMonitor;
+    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
+/// The fullscreen app in front when a clip is saved (the game), for auto-tagging.
 pub fn foreground_app() -> Option<(String, String)> {
     unsafe {
         let hwnd: HWND = GetForegroundWindow();
-        if hwnd.0.is_null() {
+        if hwnd.0.is_null() || !is_fullscreen(hwnd) {
             return None;
         }
         let mut pid = 0u32;

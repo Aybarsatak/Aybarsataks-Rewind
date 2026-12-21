@@ -2,8 +2,8 @@
 //!
 //! Sources:
 //! - per-app capture (Windows "process loopback"): one app's sound, whichever
-//!   output device it plays on (SteelSeries Sonar channels, headphones...)
-//! - "everything except Rewind": the whole PC mix without Rewind's own sounds
+//!   output device or monitor it plays on (SteelSeries Sonar channels,
+//!   headphones...). The "PC audio" track is the mix of every app's ring.
 //! - the default microphone
 //!
 //! Each ring is a temporary file of raw 16-bit PCM, so long buffers cost almost
