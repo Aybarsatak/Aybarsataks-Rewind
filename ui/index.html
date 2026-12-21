@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Rewind</title>
+<title>Aybarsatak's Rewind</title>
 <style>
 :root{
   --bg:#0e0f13; --panel:#15171d; --panel2:#1b1e26; --line:#262a35; --line2:#323746;
@@ -42,6 +42,7 @@ kbd{font:600 11px/1 ui-monospace,Consolas,monospace;background:#262a35;border:1p
 /* top bar */
 header{height:56px;display:flex;align-items:center;gap:12px;padding:0 16px 0 20px;border-bottom:1px solid var(--line);background:var(--panel)}
 .logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;letter-spacing:.2px;cursor:pointer}
+.logo .by{font-weight:500;color:var(--muted)}
 .logo i{width:14px;height:14px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px #2a1418, 0 0 0 5px #e9ebf1}
 .pill{display:flex;align-items:center;gap:8px;padding:5px 12px;border-radius:99px;background:var(--panel2);
   border:1px solid var(--line);color:var(--muted);font-size:12.5px;max-width:640px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -240,7 +241,7 @@ aside h3 button{margin-left:auto;padding:0 6px;font-size:15px;line-height:18px}
 </head>
 <body>
 <header>
-  <div class="logo" id="home"><i></i>Rewind</div>
+  <div class="logo" id="home"><i></i><span><span class="by">Aybarsatak's</span> Rewind</span></div>
   <div class="pill" id="pill"><span class="dot"></span><span id="pillText">Starting…</span></div>
   <div class="spacer"></div>
   <button class="ghost" id="saveNow">Save clip now</button>
@@ -294,6 +295,8 @@ aside h3 button{margin-left:auto;padding:0 6px;font-size:15px;line-height:18px}
         <div class="row"><div class="l"><b>Frame rate</b></div><div class="seg" id="sFps"></div></div>
         <div class="row"><div class="l"><b>Quality</b><small>Higher quality makes bigger files</small></div><div class="seg" id="sQual"></div></div>
         <div class="row"><div class="l"><b>Monitor</b><small>Sound is recorded from every app on every monitor</small></div><select id="sMon"></select></div>
+        <div class="row"><div class="l"><b>Video encoder</b><small id="encNote">Auto picks your graphics card's encoder</small></div><select id="sEnc">
+          <option value="auto">Auto</option><option value="nvidia">NVIDIA (NVENC)</option><option value="amd">AMD (AMF)</option><option value="intel">Intel (Quick Sync)</option><option value="cpu">CPU (slower)</option></select></div>
         <div class="row"><div class="l"><b>Hotkey</b><small>Click, then press the key or combination you want</small></div>
           <button class="hotkey" id="sHotkey">F8</button></div>
         <div class="row"><div class="l"><b>Apps without their own track</b><small>Audio routers that replay everything (SteelSeries Sonar, Voicemeeter). Comma-separated .exe names</small></div>
@@ -451,7 +454,12 @@ async function pollStatus() {
       pill.title = s.apps && s.apps.length ? 'Apps with their own track: ' + s.apps.join(', ') : '';
     } else if (s.error) { pill.className = 'pill err'; $('#pillText').textContent = 'Recorder restarting: ' + s.error.split('\n').pop().slice(0, 110); }
     else { pill.className = 'pill'; $('#pillText').textContent = 'Starting recorder…'; }
+    encNote();
   } catch (e) {}
+}
+function encNote() {
+  const el = $('#encNote');
+  if (el) el.textContent = recStatus.encoder ? `In use: ${recStatus.encoder}` : "Auto picks your graphics card's encoder";
 }
 setInterval(pollStatus, 2000); pollStatus();
 
@@ -679,6 +687,9 @@ function renderSettings() {
   segBtns($('#sQual'), QUAL, QUAL.some(q => q[0] === c.quality) ? c.quality : null, v => save({quality: v}));
   $('#sMon').innerHTML = (S.monitors.length ? S.monitors : [{label: 'Monitor 1'}]).map((m, i) => `<option value="${i}" ${i === c.monitor ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   $('#sMon').onchange = e => save({monitor: +e.target.value});
+  $('#sEnc').value = c.encoder || 'auto';
+  $('#sEnc').onchange = e => save({encoder: e.target.value});
+  encNote();
   $('#sHotkey').textContent = prettyKey(c.hotkey);
   $('#sIgnore').value = c.ignore_apps.join(', ');
   $('#sBeep').checked = c.beep; $('#sVol').value = c.sound_volume; $('#sVolV').textContent = c.sound_volume + '%';

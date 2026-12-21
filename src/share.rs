@@ -40,11 +40,12 @@ pub fn run(app: Arc<App>, proxy: EventLoopProxy<UserEvent>, rx: Receiver<Job>) {
                 }
                 Job::Export { names } => {
                     let mut done = Vec::new();
+                    let enc = encoder_for(&app);
                     for name in &names {
                         let out = app.lib.ready.join(name);
                         let p2 = proxy.clone();
                         let n2 = name.clone();
-                        let r = render::render(&app.lib, name, &out, None, &move |p| {
+                        let r = render::render(&app.lib, enc, name, &out, None, &move |p| {
                             send(&p2, json!({ "name": n2, "target": "export", "stage": "rendering", "progress": p }));
                         });
                         match r {
@@ -65,6 +66,11 @@ pub fn run(app: Arc<App>, proxy: EventLoopProxy<UserEvent>, rx: Receiver<Job>) {
     });
 }
 
+fn encoder_for(app: &App) -> crate::encoder::Encoder {
+    let cfg = app.cfg.lock().unwrap().clone();
+    crate::encoder::resolve(&cfg.encoder, cfg.monitor)
+}
+
 fn send(proxy: &EventLoopProxy<UserEvent>, v: serde_json::Value) {
     let _ = proxy.send_event(UserEvent::Js(format!("window.__event('share',{v})")));
 }
@@ -83,7 +89,8 @@ fn upload_one(app: &App, proxy: &EventLoopProxy<UserEvent>, name: &str, target: 
 
     let progress = |stage: &str, p: f64| send(proxy, json!({ "name": name, "target": target, "stage": stage, "progress": p }));
     let streamable = target == "streamable";
-    render::render(&app.lib, name, &tmp, None, &|p| progress("rendering", p * if streamable { 0.5 } else { 1.0 }))?;
+    let enc = encoder_for(app);
+    render::render(&app.lib, enc, name, &tmp, None, &|p| progress("rendering", p * if streamable { 0.5 } else { 1.0 }))?;
     let info = probe(&tmp);
     if streamable {
         if info.duration > upload::STREAMABLE_MAX_SECS {
@@ -92,7 +99,7 @@ fn upload_one(app: &App, proxy: &EventLoopProxy<UserEvent>, name: &str, target: 
         let mb = std::fs::metadata(&tmp)?.len() as f64 / 1e6;
         if mb > upload::STREAMABLE_MAX_MB {
             // Too big for a free account: encode again to fit.
-            render::render(&app.lib, name, &tmp, Some(upload::STREAMABLE_MAX_MB - 15.0), &|p| progress("rendering", 0.5 + p * 0.5))?;
+            render::render(&app.lib, enc, name, &tmp, Some(upload::STREAMABLE_MAX_MB - 15.0), &|p| progress("rendering", 0.5 + p * 0.5))?;
         }
     }
     let title = name.trim_end_matches(".mp4").to_string();

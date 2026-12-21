@@ -1,5 +1,5 @@
 //! Turn a clip + its editor project into a finished MP4 (one mixed audio track,
-//! which is what upload sites play), encoded on the GPU.
+//! which is what upload sites play), encoded on the GPU (or the CPU as a last resort).
 
 use anyhow::{bail, Result};
 use serde::Deserialize;
@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
 
+use crate::encoder::Encoder;
 use crate::library::{probe, Library};
 use crate::util;
 
@@ -53,7 +54,7 @@ pub struct Sound {
     pub fade_out: f64,
 }
 
-pub fn render(lib: &Library, name: &str, out: &Path, max_mb: Option<f64>, progress: &dyn Fn(f64)) -> Result<()> {
+pub fn render(lib: &Library, enc: Encoder, name: &str, out: &Path, max_mb: Option<f64>, progress: &dyn Fn(f64)) -> Result<()> {
     let src = lib.clip_path(name)?;
     let meta = lib.meta(name);
     let info = probe(&src);
@@ -166,7 +167,7 @@ pub fn render(lib: &Library, name: &str, out: &Path, max_mb: Option<f64>, progre
         vf.push(format!("fade=t=out:st={st:.3}:d={:.3}", p.fade_out));
         af.push(format!("afade=t=out:st={st:.3}:d={:.3}", p.fade_out));
     }
-    vf.push("format=yuv420p".into());
+    vf.push(format!("format={}", enc.export_pix_fmt()));
     if !simple {
         f.push(format!("[{vlast}]{}[vout]", vf.join(",")));
     }
@@ -214,17 +215,10 @@ pub fn render(lib: &Library, name: &str, out: &Path, max_mb: Option<f64>, progre
         // Nothing changes the picture: keep the original video untouched (fast).
         c.args(["-map", "0:v:0", "-map", "[aout]", "-c:v", "copy"]);
     } else {
-        c.args(["-map", "[vout]", "-map", "[aout]", "-c:v", "h264_nvenc", "-preset", "p5", "-profile:v", "high"]);
-        match max_mb {
-            Some(mb) => {
-                // Fit an upload size limit: bitrate = size / length, minus audio.
-                let kbps = ((mb * 8000.0 * 0.92) / total.max(1.0) - 192.0).clamp(800.0, 40000.0);
-                c.args(["-rc", "vbr", "-b:v", &format!("{kbps:.0}k"), "-maxrate", &format!("{:.0}k", kbps * 1.5), "-bufsize", &format!("{:.0}k", kbps * 2.0)]);
-            }
-            None => {
-                c.args(["-rc", "vbr", "-cq", "19", "-b:v", "0", "-maxrate", "40M", "-bufsize", "80M"]);
-            }
-        }
+        c.args(["-map", "[vout]", "-map", "[aout]"]);
+        // To fit an upload size limit: bitrate = size / length, minus the audio.
+        let kbps = max_mb.map(|mb| ((mb * 8000.0 * 0.92) / total.max(1.0) - 192.0).clamp(800.0, 40000.0));
+        c.args(enc.export_args(kbps));
     }
     c.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", &format!("{total:.3}")]);
     c.arg(out);

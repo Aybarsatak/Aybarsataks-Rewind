@@ -101,6 +101,20 @@ pub fn ffmpeg() -> Command {
     c
 }
 
+/// PCI vendor id of the graphics card the screen grabber uses (0x10DE NVIDIA,
+/// 0x1002 AMD, 0x8086 Intel), or 0 if unknown.
+pub fn gpu_vendor() -> u32 {
+    use windows::Win32::Graphics::Dxgi::*;
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()
+            .and_then(|f| f.EnumAdapters1(0).ok())
+            .and_then(|a| a.GetDesc1().ok())
+            .map(|d| d.VendorId)
+            .unwrap_or(0)
+    }
+}
+
 /// Monitors in the order FFmpeg's screen grabber numbers them: (label, width, height).
 pub fn monitors() -> Vec<(String, i32, i32)> {
     use windows::Win32::Graphics::Dxgi::*;

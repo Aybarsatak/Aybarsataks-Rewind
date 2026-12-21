@@ -12,8 +12,10 @@ pub struct Config {
     pub fps: u32,
     /// Which monitor to record (0 = first).
     pub monitor: u32,
-    /// NVENC constant-quality value (lower = better quality, bigger files).
+    /// Constant-quality value (lower = better quality, bigger files).
     pub quality: u32,
+    /// Video encoder: "auto", "nvidia", "amd", "intel" or "cpu".
+    pub encoder: String,
     pub hotkey: String,
     /// Folder clips are saved into. Empty = <Videos>\Clips.
     pub clips_dir: String,
@@ -46,6 +48,7 @@ impl Default for Config {
             fps: 60,
             monitor: 0,
             quality: 21,
+            encoder: "auto".into(),
             hotkey: "F8".into(),
             clips_dir: String::new(),
             beep: true,
@@ -77,8 +80,8 @@ impl Default for Config {
 
 impl Config {
     /// Settings that require restarting the recorder when changed.
-    pub fn recording_key(&self) -> (u32, u32, u32, u32, u32, Vec<String>) {
-        (self.clip_seconds, self.session_hours, self.fps, self.monitor, self.quality, self.ignore_apps.clone())
+    pub fn recording_key(&self) -> (u32, u32, u32, u32, u32, String, Vec<String>) {
+        (self.clip_seconds, self.session_hours, self.fps, self.monitor, self.quality, self.encoder.clone(), self.ignore_apps.clone())
     }
 
     pub fn sanitize(&mut self) {
@@ -90,6 +93,9 @@ impl Config {
             self.clip_seconds = self.clip_seconds.clamp(10, 600);
         }
         self.quality = self.quality.clamp(15, 35);
+        if !crate::encoder::CHOICES.contains(&self.encoder.as_str()) {
+            self.encoder = "auto".into();
+        }
         self.sound_volume = self.sound_volume.min(100);
         if !["medal", "streamable", "none"].contains(&self.upload_target.as_str()) {
             self.upload_target = "medal".into();

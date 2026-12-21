@@ -1,7 +1,24 @@
-REWIND: lightweight instant-replay clipper
-==========================================
+AYBARSATAK'S REWIND: lightweight instant-replay clipper for Windows
+====================================================================
 
-Start:      double-click Rewind.exe. It records in the background (red-dot icon in the tray).
+Records your screen in the background and saves the last few minutes when you press a key,
+like Medal or ShadowPlay, but small: about 25 MB of RAM in the tray plus FFmpeg doing the
+recording on your graphics card.
+
+Download and run
+  1. Download the zip from the Releases page and unzip it anywhere.
+  2. Double-click Rewind.exe. Keep ffmpeg.exe in the same folder.
+     Windows may say "Windows protected your PC" because the app isn't signed:
+     click "More info", then "Run anyway".
+  3. Rewind records in the background (red-dot icon in the tray). Press F8 to save a clip.
+
+Needs
+  - Windows 10 (version 2004 or newer) or Windows 11, 64-bit
+  - Microsoft Edge WebView2 (already part of Windows 11 and up-to-date Windows 10)
+  - Any graphics card: NVIDIA (NVENC), AMD (AMF) or Intel (Quick Sync) records on the GPU.
+    Without one of those, Rewind records on the CPU, which works but is much heavier.
+
+Using it
 Save clip:  press F8 (changeable). You get the last 2 minutes by default, saved to Videos\Clips.
             A short sound plays when the clip is saved.
 Tracks:     every clip has "PC audio" (everything), "Microphone", and one track per app that
@@ -18,22 +35,32 @@ Share:      select clips and click Upload. Rewind renders your edits, uploads to
 Quit:       right-click the tray icon, then "Quit Rewind".
 
 Settings (the gear button)
-  Clip length   15 s to 5 min, or Full session (everything since Rewind started, up to 1-8 h)
-  Frame rate    30 or 60 fps
-  Quality       Best / High / Balanced / Small
-  Monitor       which screen is recorded (sound comes from every app on every monitor)
-  Hotkey        click it, then press the key or combination
-  Clip sound    on/off, volume, or your own sound file
-  Upload        Medal or Streamable, automatic upload of new clips, copy link when done
+  Clip length    15 s to 5 min, or Full session (everything since Rewind started, up to 1-8 h)
+  Frame rate     30 or 60 fps
+  Quality        Best / High / Balanced / Small
+  Monitor        which screen is recorded (sound comes from every app on every monitor)
+  Video encoder  Auto (tries your card's encoder first), or NVIDIA / AMD / Intel / CPU
+  Hotkey         click it, then press the key or combination
+  Clip sound     on/off, volume, or your own sound file
+  Upload         Medal or Streamable, automatic upload of new clips, copy link when done
   Start Rewind with Windows
 
 Notes
-- ffmpeg.exe must stay next to Rewind.exe (it does the GPU capture and encoding).
 - Rewind reserves its hotkey while running, so games won't see that key.
 - The replay buffer is kept on disk (constantly overwritten), not in RAM.
+- Settings and the clip library are in %LOCALAPPDATA%\Rewind.
 - Medal has no official upload API: Rewind uploads the way Medal's own app does, which can
-  break when Medal changes things. Sign-in keys and the Streamable password are kept in
-  Windows Credential Manager (entries "Rewind/Medal" and "Rewind/Streamable").
+  break when Medal changes things. Use it at your own risk. Sign-in keys and the Streamable
+  password are kept in Windows Credential Manager ("Rewind/Medal", "Rewind/Streamable").
 - By default Windows lowers other apps' sound by 80% while a call app (Discord in a voice
   channel, for example) uses the mic. Clips record what you hear, so they get quieter too.
   To turn that off: Sound settings > More sound settings > Communications > "Do nothing".
+
+Building from source
+  Rust (stable, MSVC) and an FFmpeg build with ddagrab, NVENC/AMF/QSV and libx264
+  (e.g. the gyan.dev "full" build) next to the exe or on PATH:
+      cargo build --release
+
+FFmpeg
+  ffmpeg.exe in the release is the FFmpeg "full" build from www.gyan.dev, licensed under the
+  GPL v3 (see FFmpeg-LICENSE.txt and FFmpeg-SOURCE.txt). Rewind runs it as a separate program.

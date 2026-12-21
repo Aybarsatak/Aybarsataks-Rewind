@@ -1,7 +1,8 @@
 //! Instant-replay recorder.
 //!
 //! Video: FFmpeg grabs the screen with Desktop Duplication (frames stay on the GPU)
-//! and encodes with NVENC into 1-second MPEG-TS segments on disk. Rewind deletes
+//! and encodes on the GPU (NVIDIA, AMD or Intel; the CPU as a last resort) into
+//! 1-second MPEG-TS segments on disk. Rewind deletes
 //! segments older than the buffer (2 minutes, or hours in full-session mode).
 //! Audio: every app that plays sound gets its own disk-backed ring, plus the mic.
 //! Saving stitches the segments together (no re-encode) and adds the audio tracks,
@@ -40,6 +41,7 @@ struct Engine {
     apps: Mutex<Vec<AppTrack>>,
     video: Mutex<VState>,
     ffmpeg_pid: Mutex<Option<u32>>,
+    encoder: Mutex<Option<crate::encoder::Encoder>>,
 }
 
 struct AppTrack {
@@ -117,6 +119,7 @@ impl Recorder {
             "clipSeconds": e.cfg.clip_seconds,
             "hotkey": self.cfg.lock().unwrap().hotkey,
             "apps": apps,
+            "encoder": e.encoder.lock().unwrap().map(|x| x.label()).unwrap_or(""),
             "error": if v.running { "" } else { v.error.as_str() },
         })
     }
@@ -157,6 +160,7 @@ impl Engine {
             apps: Mutex::new(Vec::new()),
             video: Mutex::new(VState::default()),
             ffmpeg_pid: Mutex::new(None),
+            encoder: Mutex::new(None),
         });
         let a = e.clone();
         std::thread::spawn(move || a.watch_apps(ring_secs));
@@ -239,15 +243,21 @@ impl Engine {
             run += 1;
             let dir = self.dir.join(format!("r{run}"));
             let _ = std::fs::create_dir_all(&dir);
-            let fps = self.cfg.fps.to_string();
-            let child = util::ffmpeg()
-                .current_dir(&dir)
+            let enc = crate::encoder::resolve(&self.cfg.encoder, self.cfg.monitor);
+            *self.encoder.lock().unwrap() = Some(enc);
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut cmd = util::ffmpeg();
+            cmd.current_dir(&dir)
                 .args(["-loglevel", "warning", "-nostats"])
                 .args(["-f", "lavfi", "-i"])
-                .arg(format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", self.cfg.monitor, fps))
-                .args(["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-profile:v", "high"])
-                .args(["-rc", "vbr", "-cq", &self.cfg.quality.to_string(), "-b:v", "0", "-maxrate", "40M", "-bufsize", "80M"])
-                .args(["-g", &fps, "-bf", "0", "-spatial-aq", "1", "-forced-idr", "1"])
+                .arg(format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", self.cfg.monitor, self.cfg.fps));
+            if let Some(f) = enc.capture_filter() {
+                cmd.args(["-vf", f]);
+            }
+            let child = cmd
+                .args(enc.capture_args(self.cfg.quality, self.cfg.fps))
                 .args(["-force_key_frames", "expr:gte(t,n_forced*1)"])
                 .args(["-f", "segment", "-segment_time", "1", "-segment_format", "mpegts"])
                 // Each finished segment is reported as a CSV line on stdout.

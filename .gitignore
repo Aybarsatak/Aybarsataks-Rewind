@@ -1,5 +1,8 @@
 /target/
 /dist/
+/release/
+# Private notes, never published
+/private/
 *.pdb
 *.log
 # Never commit local data, clips, tokens or settings

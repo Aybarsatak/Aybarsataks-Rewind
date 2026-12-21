@@ -1,0 +1,11 @@
+ffmpeg.exe in this folder is an unmodified copy of:
+
+  FFmpeg 64-bit static Windows build from www.gyan.dev
+  Version: 9.1-full_build-www.gyan.dev
+  License: GPL v3 (full text in FFmpeg-LICENSE.txt)
+
+Source code
+  FFmpeg:                  https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+  Build and its libraries: https://www.gyan.dev/ffmpeg/builds/
+
+Aybarsatak's Rewind starts ffmpeg.exe as a separate program to record and encode video.

@@ -3,6 +3,7 @@
 mod apps;
 mod audio;
 mod config;
+mod encoder;
 mod library;
 mod recorder;
 mod render;
@@ -11,6 +12,9 @@ mod sound;
 mod ui;
 mod upload;
 mod util;
+
+/// The name people see (window title, tray). Files and settings still use "Rewind".
+pub const APP_NAME: &str = "Aybarsatak's Rewind";
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -85,9 +89,9 @@ fn length_text(cfg: &config::Config) -> String {
 
 fn tooltip(cfg: &config::Config, hotkey_ok: bool) -> String {
     if hotkey_ok {
-        format!("Rewind: recording. {} saves the {}", cfg.hotkey, length_text(cfg))
+        format!("{APP_NAME}: recording. {} saves the {}", cfg.hotkey, length_text(cfg))
     } else {
-        format!("Rewind: recording. ({} is taken by another app: pick another key in Settings)", cfg.hotkey)
+        format!("{APP_NAME}: recording. ({} is taken by another app: pick another key in Settings)", cfg.hotkey)
     }
 }
 
@@ -189,7 +193,7 @@ fn main() {
         match event {
             Event::UserEvent(UserEvent::SaveClip) => {
                 let (app, p) = (app.clone(), proxy.clone());
-                let _ = tray.set_tooltip(Some("Rewind: saving clip..."));
+                let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saving clip...")));
                 notify(&window, "window.__event('saving',null)".into());
                 std::thread::spawn(move || match app.rec.save_clip(&app.lib) {
                     Ok(name) => {
@@ -204,14 +208,14 @@ fn main() {
                 if cur.beep {
                     sound::play();
                 }
-                let _ = tray.set_tooltip(Some(format!("Rewind: saved \"{}\"", name.trim_end_matches(".mp4"))));
+                let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saved \"{}\"", name.trim_end_matches(".mp4"))));
                 notify(&window, format!("window.__event('clipSaved',{})", json!(name)));
                 if cur.auto_upload && cur.upload_target != "none" {
                     let _ = app.share.lock().unwrap().send(share::Job::Upload { name, target: cur.upload_target.clone() });
                 }
             }
             Event::UserEvent(UserEvent::SaveFailed(err)) => {
-                let _ = tray.set_tooltip(Some(format!("Rewind: couldn't save clip: {err}")));
+                let _ = tray.set_tooltip(Some(format!("{APP_NAME}: couldn't save clip: {err}")));
                 notify(&window, format!("window.__event('error',{})", json!(err)));
             }
             Event::UserEvent(UserEvent::ConfigChanged(new)) => {

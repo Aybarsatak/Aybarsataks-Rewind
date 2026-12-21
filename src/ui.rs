@@ -31,7 +31,7 @@ pub struct Ui {
 impl Ui {
     pub fn open(target: &EventLoopWindowTarget<UserEvent>, app: Arc<App>, proxy: EventLoopProxy<UserEvent>) -> Result<Self> {
         let window = WindowBuilder::new()
-            .with_title("Rewind")
+            .with_title(crate::APP_NAME)
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .with_min_inner_size(LogicalSize::new(960.0, 620.0))
             .with_theme(Some(Theme::Dark))

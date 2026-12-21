@@ -1,6 +1,7 @@
 [package]
 name = "rewind"
-version = "0.1.0"
+version = "2.0.0"
+description = "Aybarsatak's Rewind: lightweight instant-replay clipper for Windows"
 edition = "2021"
 
 [dependencies]
