@@ -5,12 +5,23 @@ Records your screen in the background and saves the last few minutes when you pr
 like Medal or ShadowPlay, but small: about 25 MB of RAM in the tray plus FFmpeg doing the
 recording on your graphics card.
 
-Download and run
-  1. Download the zip from the Releases page and unzip it anywhere.
-  2. Double-click Rewind.exe. Keep ffmpeg.exe in the same folder.
+Install (easiest)
+  1. Download Aybarsataks-Rewind-Setup-2.1.0.exe from the Releases page and run it.
      Windows may say "Windows protected your PC" because the app isn't signed:
-     click "More info", then "Run anyway".
+     click "More info", then "Run anyway". No admin rights needed.
+  2. It adds Rewind to the Start menu and the desktop, and starts it with Windows
+     (both can be unticked during setup).
   3. Rewind records in the background (red-dot icon in the tray). Press F8 to save a clip.
+
+No-install version
+  Download the zip instead, unzip it anywhere and double-click Rewind.exe (keep ffmpeg.exe
+  next to it). It also starts with Windows unless you turn that off in Settings.
+
+Removing it
+  Settings > Remove from this PC > "Delete everything...", then confirm. That removes the
+  program, its shortcuts, settings, sign-ins and start-with-Windows. Your clips stay unless
+  you tick "Also move all my clips to the Recycle Bin". Uninstalling from Windows' own
+  Settings > Apps works too (it keeps your clips).
 
 Needs
   - Windows 10 (version 2004 or newer) or Windows 11, 64-bit
@@ -43,7 +54,8 @@ Settings (the gear button)
   Hotkey         click it, then press the key or combination
   Clip sound     on/off, volume, or your own sound file
   Upload         Medal or Streamable, automatic upload of new clips, copy link when done
-  Start Rewind with Windows
+  Start Rewind with Windows (on by default, starts hidden in the tray)
+  Delete everything (two steps: the button, then "Yes, delete everything")
 
 Notes
 - Rewind reserves its hotkey while running, so games won't see that key.

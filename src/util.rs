@@ -35,8 +35,22 @@ pub fn qpc_secs() -> f64 {
     qpc_hns() as f64 / 1e7
 }
 
+/// "Rewind", or "Rewind-<name>" when REWIND_PROFILE is set (a separate copy for
+/// testing: its own data folder, sign-ins, autostart entry and single-instance lock).
+pub fn app_id() -> String {
+    match std::env::var("REWIND_PROFILE") {
+        Ok(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()) => format!("Rewind-{p}"),
+        _ => "Rewind".into(),
+    }
+}
+
 pub fn data_dir() -> PathBuf {
-    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("Rewind")
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join(app_id())
+}
+
+/// Windows Credential Manager entry for an upload account, e.g. "Rewind/Medal".
+pub fn cred_target(service: &str) -> String {
+    format!("{}/{service}", app_id())
 }
 
 pub fn videos_dir() -> PathBuf {
@@ -191,7 +205,7 @@ pub fn set_clipboard(text: &str) -> bool {
 pub fn set_autostart(on: bool) {
     use windows::Win32::System::Registry::*;
     let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let name = wide("Rewind");
+    let name = wide(&app_id());
     unsafe {
         let mut hk = HKEY::default();
         if RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), &mut hk).is_err() {
@@ -348,13 +362,13 @@ pub fn beep() {
 pub fn single_instance() -> bool {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::{CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE};
-    let name = wide("Local\\Rewind.SingleInstance");
+    let name = wide(&format!("Local\\{}.SingleInstance", app_id()));
     unsafe {
         let h = CreateMutexW(None, true, PCWSTR(name.as_ptr()));
         let already = GetLastError() == ERROR_ALREADY_EXISTS;
         std::mem::forget(h);
         if already {
-            let ev = wide("Local\\Rewind.Open");
+            let ev = wide(&format!("Local\\{}.Open", app_id()));
             if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev.as_ptr())) {
                 let _ = SetEvent(e);
             }
@@ -365,8 +379,39 @@ pub fn single_instance() -> bool {
 
 /// Call `f` whenever a second launch of Rewind asks this one to show its window.
 pub fn on_open_request(f: impl Fn() + Send + 'static) {
+    on_signal("Open", f);
+}
+
+/// Call `f` when the uninstaller asks the running Rewind to quit.
+pub fn on_quit_request(f: impl Fn() + Send + 'static) {
+    on_signal("Quit", f);
+}
+
+/// Ask a running Rewind to quit, and wait (up to 15 s) until it has.
+pub fn quit_running() {
+    use windows::Win32::System::Threading::{OpenEventW, OpenMutexW, SetEvent, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE};
+    let ev = wide(&format!("Local\\{}.Quit", app_id()));
+    let mx = wide(&format!("Local\\{}.SingleInstance", app_id()));
+    unsafe {
+        if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev.as_ptr())) {
+            let _ = SetEvent(e);
+            let _ = windows::Win32::Foundation::CloseHandle(e);
+        }
+        for _ in 0..75 {
+            match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(mx.as_ptr())) {
+                Ok(h) => {
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+fn on_signal(what: &str, f: impl Fn() + Send + 'static) {
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
-    let ev = wide("Local\\Rewind.Open");
+    let ev = wide(&format!("Local\\{}.{what}", app_id()));
     let Ok(h) = (unsafe { CreateEventW(None, false, false, PCWSTR(ev.as_ptr())) }) else { return };
     let raw = h.0 as isize;
     std::thread::spawn(move || loop {

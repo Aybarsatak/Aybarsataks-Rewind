@@ -165,6 +165,17 @@ aside h3 button{margin-left:auto;padding:0 6px;font-size:15px;line-height:18px}
 .acct input{width:190px}
 .acct label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer}
 .acct input[type=checkbox]{width:auto;margin:0;accent-color:var(--accent)}
+button.danger{color:var(--accent);border-color:#5a2a31;background:transparent}
+button.danger:hover{background:#2a1418}
+button.danger.solid{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.delBox{margin:0 18px 16px;padding:14px 16px;border:1px solid #5a2a31;border-radius:10px;background:#1c1215}
+.delBox ul{margin:8px 0 12px 18px;color:var(--muted);font-size:13px;line-height:1.6}
+.delBox .delClips{display:flex;align-items:center;gap:8px;cursor:pointer}
+.delBox .delClips input{accent-color:var(--accent);margin:0}
+.delBox small{display:block;color:var(--muted);font-size:12.5px;margin:4px 0 0 24px}
+.delBtns{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.byeScreen{position:fixed;inset:0;z-index:99;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}
+.byeScreen small{color:var(--muted)}
 .note{color:var(--muted);font-size:12.5px;padding:0 18px 14px}
 .warn{color:var(--warn)}
 .path{font:12.5px ui-monospace,Consolas,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px;display:block}
@@ -329,6 +340,20 @@ aside h3 button{margin-left:auto;padding:0 6px;font-size:15px;line-height:18px}
         <div class="row"><div class="l"><b>Start Rewind with Windows</b><small>Starts hidden in the tray</small></div><label class="switch"><input type="checkbox" id="sStart"><span></span></label></div>
         <div class="row"><div class="l"><b>Clips folder</b><span class="path" id="sDir"></span><small id="sDirNote"></small></div>
           <button id="sPickDir">Change…</button><button class="hidden" id="sDefDir">Default</button></div>
+      </div>
+
+      <div class="sec">
+        <h2>Remove from this PC</h2>
+        <div class="row"><div class="l"><b>Delete everything</b><small>Removes Rewind, its shortcuts, settings, sign-ins and start-with-Windows</small></div>
+          <button class="danger" id="delStart">Delete everything…</button></div>
+        <div class="delBox hidden" id="delBox">
+          <b>Are you sure? This removes:</b>
+          <ul><li>the Rewind program and its shortcuts</li><li>your settings, edits, categories and the replay buffer</li>
+            <li>your Medal and Streamable sign-ins in Rewind, and starting with Windows</li></ul>
+          <label class="delClips"><input type="checkbox" id="delClips"> Also move all my clips to the Recycle Bin</label>
+          <small id="delClipsNote">Your clips stay in your clips folder unless you tick this.</small>
+          <div class="delBtns"><button id="delCancel">Cancel</button><button class="danger solid" id="delConfirm">Yes, delete everything</button></div>
+        </div>
       </div>
     </div>
   </section>
@@ -760,6 +785,19 @@ $('#sVol').oninput = e => $('#sVolV').textContent = e.target.value + '%';
 $('#sVol').onchange = e => save({sound_volume: +e.target.value});
 $('#sAuto').onchange = e => save({auto_upload: e.target.checked});
 $('#sCopy').onchange = e => save({copy_link: e.target.checked});
+// Delete everything: step 1 shows what goes, step 2 does it.
+$('#delStart').onclick = () => { $('#delBox').classList.remove('hidden'); $('#delStart').disabled = true; $('#delBox').scrollIntoView({block: 'center', behavior: 'smooth'}); };
+$('#delCancel').onclick = () => { $('#delBox').classList.add('hidden'); $('#delStart').disabled = false; $('#delClips').checked = false; };
+$('#delClips').onchange = e => { $('#delClipsNote').textContent = e.target.checked ? 'Every clip Rewind saved goes to the Recycle Bin, so you can still get them back from there.' : 'Your clips stay in your clips folder unless you tick this.'; };
+$('#delConfirm').onclick = async () => {
+  const b = $('#delConfirm'); b.disabled = true; b.textContent = 'Deleting…';
+  try {
+    await call('deleteEverything', {clips: $('#delClips').checked});
+    const d = document.createElement('div'); d.className = 'byeScreen';
+    d.innerHTML = '<h2>Aybarsatak\'s Rewind has been removed</h2><small>This window closes by itself in a moment. Thanks for using it!</small>';
+    document.body.appendChild(d);
+  } catch (e) { toast(e.message, 'err', 6000); b.disabled = false; b.textContent = 'Yes, delete everything'; }
+};
 $('#sStart').onchange = e => save({start_with_windows: e.target.checked});
 $('#sIgnore').onchange = e => save({ignore_apps: e.target.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)});
 $('#sPickSound').onclick = async () => { try { if (await call('chooseSound')) { toast('Clip sound changed', 'good'); loadSettings(); } } catch (e) { toast(e.message, 'err'); } };

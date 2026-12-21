@@ -211,6 +211,16 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
             app.lib.delete(&names(args))?;
             json!(true)
         }
+        "deleteEverything" => {
+            crate::uninstall::delete_everything(app, args["clips"].as_bool().unwrap_or(false))?;
+            // Reply first, then quit; the removal script finishes after Rewind exits.
+            let p = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let _ = p.send_event(UserEvent::Quit);
+            });
+            json!(true)
+        }
         "saveNow" => {
             let _ = proxy.send_event(UserEvent::SaveClip);
             json!(true)

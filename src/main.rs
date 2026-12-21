@@ -10,6 +10,7 @@ mod render;
 mod share;
 mod sound;
 mod ui;
+mod uninstall;
 mod upload;
 mod util;
 
@@ -96,6 +97,21 @@ fn tooltip(cfg: &config::Config, hotkey_ok: bool) -> String {
 }
 
 fn main() {
+    // Commands the installer and uninstaller run; they don't start Rewind itself.
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--cleanup") {
+        uninstall::cleanup_cli();
+        return;
+    }
+    if let Some(v) = args.iter().find_map(|a| a.strip_prefix("--autostart=")) {
+        let data = util::data_dir();
+        let _ = std::fs::create_dir_all(&data);
+        let mut cfg = config::load(&data);
+        cfg.start_with_windows = v == "on";
+        config::save(&data, &cfg);
+        util::set_autostart(cfg.start_with_windows);
+        return;
+    }
     if !util::single_instance() {
         return;
     }
@@ -172,6 +188,10 @@ fn main() {
         let p = proxy.clone();
         util::on_open_request(move || {
             let _ = p.send_event(UserEvent::OpenUi);
+        });
+        let p = proxy.clone();
+        util::on_quit_request(move || {
+            let _ = p.send_event(UserEvent::Quit);
         });
     }
     // Start hidden in the tray only when launched with --tray (e.g. at Windows sign-in).

@@ -54,7 +54,7 @@ impl Default for Config {
             beep: true,
             sound_volume: 80,
             custom_sound: false,
-            start_with_windows: false,
+            start_with_windows: true,
             upload_target: "medal".into(),
             auto_upload: false,
             copy_link: true,

@@ -14,8 +14,6 @@ use std::time::Duration;
 use crate::util;
 
 const MEDAL_API: &str = "https://api-v2.medal.tv";
-const MEDAL_CRED: &str = "Rewind/Medal";
-const STREAMABLE_CRED: &str = "Rewind/Streamable";
 /// Medal's catch-all, non-game category (used when the game isn't known to Medal).
 const MEDAL_DEFAULT_CATEGORY: &str = "3_6Tqqmcd";
 const USER_AGENT: &str = concat!("Rewind/", env!("CARGO_PKG_VERSION"));
@@ -86,11 +84,11 @@ struct Medal {
 }
 
 pub fn medal_account() -> Option<String> {
-    util::cred_read(MEDAL_CRED).map(|(u, _)| u)
+    util::cred_read(&util::cred_target("Medal")).map(|(u, _)| u)
 }
 
 pub fn medal_sign_out() {
-    util::cred_delete(MEDAL_CRED);
+    util::cred_delete(&util::cred_target("Medal"));
 }
 
 fn medal_post(agent: &ureq::Agent, path: &str, client_id: &str, auth: Option<(&str, &str)>, body: &Value) -> Result<(u16, Value)> {
@@ -116,7 +114,7 @@ fn medal_finish_sign_in(v: &Value) -> Result<SignIn> {
     let key = v["key"].as_str().or(v["auth"]["key"].as_str());
     match (user, key) {
         (Some(u), Some(k)) => {
-            if !util::cred_write(MEDAL_CRED, &u, k) {
+            if !util::cred_write(&util::cred_target("Medal"), &u, k) {
                 bail!("signed in, but Windows Credential Manager refused to store the login");
             }
             let name = v["userName"].as_str().or(v["user"]["userName"].as_str()).unwrap_or(&u).to_string();
@@ -155,7 +153,7 @@ pub fn medal_verify_code(challenge: &str, code: &str, recovery: bool, client_id:
 
 impl Medal {
     fn load(client_id: &str) -> Result<Self> {
-        let (user_id, key) = util::cred_read(MEDAL_CRED).ok_or_else(|| anyhow!("sign in to Medal first (Settings → Sharing)"))?;
+        let (user_id, key) = util::cred_read(&util::cred_target("Medal")).ok_or_else(|| anyhow!("sign in to Medal first (Settings → Sharing)"))?;
         Ok(Self { agent: agent(), user_id, key, client_id: client_id.into() })
     }
 
@@ -328,11 +326,11 @@ pub const STREAMABLE_MAX_MB: f64 = 250.0;
 pub const STREAMABLE_MAX_SECS: f64 = 600.0;
 
 pub fn streamable_account() -> Option<String> {
-    util::cred_read(STREAMABLE_CRED).map(|(u, _)| u)
+    util::cred_read(&util::cred_target("Streamable")).map(|(u, _)| u)
 }
 
 pub fn streamable_sign_out() {
-    util::cred_delete(STREAMABLE_CRED);
+    util::cred_delete(&util::cred_target("Streamable"));
 }
 
 fn basic(user: &str, pass: &str) -> String {
@@ -347,14 +345,14 @@ pub fn streamable_sign_in(email: &str, password: &str) -> Result<()> {
     if st == 401 || st == 403 {
         bail!("Streamable didn't accept that email and password");
     }
-    if !util::cred_write(STREAMABLE_CRED, email, password) {
+    if !util::cred_write(&util::cred_target("Streamable"), email, password) {
         bail!("Windows Credential Manager refused to store the login");
     }
     Ok(())
 }
 
 pub fn streamable_upload(file: &Path, title: &str, progress: &dyn Fn(f64)) -> Result<String> {
-    let (user, pass) = util::cred_read(STREAMABLE_CRED).ok_or_else(|| anyhow!("sign in to Streamable first (Settings → Sharing)"))?;
+    let (user, pass) = util::cred_read(&util::cred_target("Streamable")).ok_or_else(|| anyhow!("sign in to Streamable first (Settings → Sharing)"))?;
     let size = std::fs::metadata(file)?.len();
     let boundary = format!("----RewindBoundary{:x}", util::qpc_hns());
     let clean_title: String = title.chars().filter(|c| !c.is_control() && *c != '"').collect();
