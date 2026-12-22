@@ -244,6 +244,7 @@ fn settings(app: &App) -> Value {
         "youtubeClient": youtube::has_client(),
         "customSound": sound::custom_path().exists(),
         "feedbackTo": feedback::recipient(&cfg).is_some(),
+        "feedbackBad": !cfg.feedback_email.trim().is_empty() && !feedback::valid(cfg.feedback_email.trim()),
         "version": env!("CARGO_PKG_VERSION"),
         "profile": std::env::var("REWIND_PROFILE").unwrap_or_default(),
     })
@@ -522,13 +523,10 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         "feedback" => return feedback::send(app, str_arg(args, "kind"), str_arg(args, "message"), str_arg(args, "replyTo").trim(), args["diagnostics"].as_bool().unwrap_or(false)),
         "feedbackIssue" => {
             // The user sees and sends it themselves on GitHub.
-            let mut body = str_arg(args, "message").to_string();
-            if args["diagnostics"].as_bool().unwrap_or(false) {
-                body += &format!("\n\n```\n{}\n```", feedback::diagnostics(app));
+            let details = args["diagnostics"].as_bool().unwrap_or(false).then(|| feedback::diagnostics(app));
+            if !util::open_url(&feedback::issue_url(str_arg(args, "kind"), str_arg(args, "message"), details.as_deref())) {
+                bail!("couldn't open your browser");
             }
-            let title = if str_arg(args, "kind") == "bug" { "Bug: " } else { "Feedback: " };
-            let body: String = body.chars().take(5000).collect();
-            util::open_url(&format!("{}?title={}&body={}", feedback::ISSUES, util::pct_encode(title), util::pct_encode(&body)));
         }
 
         // editor

@@ -84,7 +84,7 @@ function renderSettings() {
   <section class="sec" id="s-about"><h2>General</h2>
     ${row('Start with Windows', 'Starts hidden, next to the clock', sw('start_with_windows', c.start_with_windows, 'Start with Windows'))}
     ${row('Windows notifications', 'For screenshots, uploads and updates while this window is closed', sw('notifications', c.notifications, 'Notifications'))}
-    ${row('Send feedback to', S.feedbackTo ? 'Messages from the Feedback form are emailed to this address' : 'No address yet, so the Feedback form opens a GitHub issue instead', `<input type="email" id="fbTo" placeholder="name@example.com" value="${esc(c.feedback_email)}" style="width:240px">`)}
+    ${row('Send feedback to', 'Where emails from the Feedback form go. Leave it empty to reach Rewind\'s developer.', `<input type="email" id="fbTo" placeholder="Rewind\'s developer" value="${esc(c.feedback_email)}" style="width:240px">`)}
     ${row('Feedback', 'Ideas, problems, anything', `<button data-do="feedback">${icon('comment')}Write feedback</button>`)}
     ${row(`Rewind ${esc(S.version)}${S.profile ? ` (${esc(S.profile)})` : ''}`, 'Free and open source, MIT license', '<button data-do="github">GitHub page</button>')}
     ${row('Delete everything', 'Removes Rewind, its shortcuts, settings and sign-ins from this PC', '<button class="bad" data-do="wipe">Delete everything</button>')}
@@ -197,7 +197,7 @@ setBox.addEventListener('change', e => {
   const t = e.target, k = t.dataset.set;
   if (k) return save({[k]: t.type === 'checkbox' ? t.checked : 'num' in t.dataset ? +t.value : t.value});
   if (t.id === 'vol') save({sound_volume: +t.value}); if (t.id === 'cardSize') setLayout({card: +t.value}); if (t.id === 'motion') setLayout({motion: t.checked});
-  if (t.id === 'ignore') save({ignore_apps: t.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)}); if (t.id === 'fbTo') save({feedback_email: t.value.trim()}).then(() => { if (t.value.trim() && !S.feedbackTo) say('That isn\'t a complete email address', 'bad'); });
+  if (t.id === 'ignore') save({ignore_apps: t.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)}); if (t.id === 'fbTo') save({feedback_email: t.value.trim()}).then(() => { if (S.feedbackBad) say('That isn\'t a complete email address', 'bad'); });
   if (t.dataset.color) { saveUi(); renderLook(); }
 });
 setBox.addEventListener('keydown', e => { if (e.key !== 'Enter') return; const go = {mPass: 'medalin', mCode: 'medalcode', sPass: 'strin'}[e.target.id]; if (go) $(`[data-do=${go}]`).click(); });

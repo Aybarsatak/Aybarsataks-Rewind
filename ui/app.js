@@ -551,13 +551,25 @@ $('#banner').onclick = e => { const b = e.target.closest('[data-u]'); if (b) upd
 
 // ================= feedback =================
 async function feedback() {
-  const to = S?.feedbackTo; let diag = ''; try { diag = await call('diagnostics'); } catch {}
-  await dialog({title: 'Send feedback', wide: true, ok: to ? 'Send' : 'Continue on GitHub', html: `${to ? '' : '<p>This opens a new issue on Rewind\'s GitHub page with your text filled in. You need a GitHub account, and issues there are public.</p>'}
-      <label class="f">What is it<select data-f="kind"><option value="idea">An idea or a comment</option><option value="bug">A problem</option></select></label><label class="f">Message<textarea data-f="message" maxlength="8000" style="min-height:130px"></textarea></label>
-      ${to ? '<label class="f">Your email, if you\'d like an answer<input type="email" data-f="replyTo"></label>' : ''}<label class="c"><input type="checkbox" data-f="diagnostics">Add technical details (helps with problems)</label><pre class="hidden" data-diag>${esc(diag)}</pre>${to ? '<p class="small" style="margin:0">Messages are delivered by email through FormSubmit, an outside service.</p>' : ''}`,
-    ready: f => { const c = f.querySelector('[data-f=diagnostics]'), k = f.querySelector('[data-f=kind]'), up = () => f.querySelector('[data-diag]').classList.toggle('hidden', !c.checked); c.onchange = up; k.onchange = () => { if (k.value === 'bug') { c.checked = true; up(); } }; },
-    check: async v => { if (v.message.trim().length < 3) throw new Error('Write a message first.'); if (!to) return call('feedbackIssue', v); await call('feedback', v); }
-  }).then(v => { if (v) say(to ? 'Thank you, your message was sent' : 'Finish it in your browser'); });
+  let diag = ''; try { diag = await call('diagnostics'); } catch {}
+  const mail = S?.feedbackTo, via = f => f.querySelector('[data-f=via]').value;
+  const v = await dialog({title: 'Send feedback', wide: true, ok: 'Send', html: `<label class="f">What is it<select data-f="kind"><option value="idea">An idea or a comment</option><option value="bug">A problem</option></select></label>
+      <label class="f">Send it<select data-f="via">${mail ? '<option value="mail">By email to the developer (private)</option>' : ''}<option value="issue">As a GitHub issue (public)</option></select></label>
+      <label class="f">Message<textarea data-f="message" maxlength="8000" style="min-height:130px"></textarea></label>
+      <label class="f" data-mail>Your email, if you'd like an answer<input type="email" data-f="replyTo"></label><label class="c"><input type="checkbox" data-f="diagnostics">Add technical details (helps with problems)</label><pre class="hidden" data-diag>${esc(diag)}</pre><p class="small" data-how style="margin:0"></p>`,
+    ready: f => {
+      const $f = n => f.querySelector(`[data-f=${n}]`), c = $f('diagnostics'), k = $f('kind');
+      const up = () => {
+        const m = via(f) === 'mail';
+        f.querySelector('[data-diag]').classList.toggle('hidden', !c.checked); f.querySelector('[data-mail]').classList.toggle('hidden', !m); $f('replyTo').disabled = !m;
+        f.querySelector('[data-ok]').textContent = m ? 'Send' : 'Continue on GitHub';
+        f.querySelector('[data-how]').textContent = m ? 'Delivered by email through FormSubmit, an outside service.' : 'Opens Rewind\'s GitHub page in your browser with your text filled in. You need a GitHub account, and everyone can read issues there.';
+      };
+      c.onchange = $f('via').onchange = up; k.onchange = () => { if (k.value === 'bug') c.checked = true; up(); }; up();
+    },
+    check: async v => { if (v.message.trim().length < 3) throw new Error('Write a message first.'); await call(v.via === 'mail' ? 'feedback' : 'feedbackIssue', v); }
+  });
+  if (v) say(v.via === 'mail' ? 'Thank you, your message was sent' : 'Finish it in your browser');
 }
 
 // ---------- keys ----------

@@ -12,7 +12,7 @@ Rewind itself in the tray, plus about 60 MB for FFmpeg, which records on your gr
 
 ## Install
 
-1. Download `Aybarsataks-Rewind-Setup-3.0.0.exe` from the Releases page and run it. Windows may say
+1. Download `Aybarsataks-Rewind-Setup-3.0.1.exe` from the Releases page and run it. Windows may say
    "Windows protected your PC" because the app has no paid certificate: click **More info**, then
    **Run anyway**. No admin rights needed.
 2. It adds Rewind to the Start menu and the desktop and starts it with Windows (you can untick the
@@ -75,7 +75,8 @@ YouTube with a real Google account, and comments from Medal. Please
   upload limit. Settings → Sharing and accounts explains the steps. Until Google has reviewed a
   client ID, YouTube may keep its uploads private.
 - Sign-ins are kept in Windows Credential Manager, never in a file. Your Medal password isn't kept.
-- Feedback is delivered by email through [FormSubmit](https://formsubmit.co), an outside service.
+- The Feedback form sends an email through [FormSubmit](https://formsubmit.co), an outside service, or
+  opens a GitHub issue, whichever you pick.
 - Rewind reserves its hotkey while it runs, so games don't see that key.
 - The replay buffer is on disk and constantly overwritten, not in RAM.
 - Settings and the clip library are in `%LOCALAPPDATA%\Rewind`, clips in `Videos\Clips`.

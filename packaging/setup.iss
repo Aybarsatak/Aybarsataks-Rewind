@@ -4,7 +4,7 @@
 ; Installs for the current user only (no admin prompt), adds Start menu and desktop
 ; shortcuts, optionally starts with Windows, and registers an uninstaller.
 
-#define AppVersion "3.0.0"
+#define AppVersion "3.0.1"
 #define AppName "Aybarsatak's Rewind"
 
 [Setup]
