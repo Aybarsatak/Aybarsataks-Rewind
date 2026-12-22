@@ -10,16 +10,38 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use tao::dpi::LogicalSize;
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
-use tao::window::{Theme, Window, WindowBuilder};
+use tao::platform::windows::{IconExtWindows, WindowExtWindows};
+use tao::window::{Icon, Window, WindowBuilder};
 use wry::http::{header, Request, Response, StatusCode};
 use wry::{WebContext, WebView, WebViewBuilder};
 
 use crate::config::{self, Config};
-use crate::share::Job;
+use crate::share::{self, Request as ShareRequest, Source};
 use crate::upload::{self, SignIn};
-use crate::{sound, util, App, UserEvent};
+use crate::{archive, display, feedback, shot, sound, update, util, youtube, App, UserEvent};
 
-const INDEX: &str = include_str!("../ui/index.html");
+/// The page's own files, built into the program.
+fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
+    Some(match path {
+        "" => ("text/html; charset=utf-8", include_bytes!("../ui/index.html")),
+        "app.css" => ("text/css; charset=utf-8", include_bytes!("../ui/app.css")),
+        "app.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+        "settings.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/settings.js")),
+        "theme.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
+        "editor.html" => ("text/html; charset=utf-8", include_bytes!("../ui/editor.html")),
+        "editor.css" => ("text/css; charset=utf-8", include_bytes!("../ui/editor.css")),
+        "editor.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/editor.js")),
+        "icon.png" => ("image/png", include_bytes!("../assets/icon-256.png")),
+        _ => return None,
+    })
+}
+
+/// "#rrggbb" as numbers.
+fn rgb(c: &Value) -> Option<(u8, u8, u8)> {
+    let h = c.as_str()?.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
 
 pub struct Ui {
     // Field order matters: the WebView must be dropped before its window.
@@ -30,19 +52,24 @@ pub struct Ui {
 
 impl Ui {
     pub fn open(target: &EventLoopWindowTarget<UserEvent>, app: Arc<App>, proxy: EventLoopProxy<UserEvent>) -> Result<Self> {
+        let chrome = app.cfg.lock().unwrap().ui["chrome"].clone();
         let window = WindowBuilder::new()
             .with_title(crate::APP_NAME)
-            .with_inner_size(LogicalSize::new(1280.0, 820.0))
-            .with_min_inner_size(LogicalSize::new(960.0, 620.0))
-            .with_theme(Some(Theme::Dark))
-            .with_window_icon(Some(crate::window_icon()))
+            .with_inner_size(LogicalSize::new(1320.0, 840.0))
+            .with_min_inner_size(LogicalSize::new(980.0, 640.0))
+            .with_window_icon(Icon::from_resource(1, None).ok())
             .build(target)?;
+        let (r, g, b) = rgb(&chrome["bg"]).unwrap_or((17, 18, 20));
         let mut ctx = WebContext::new(Some(util::data_dir().join("webview")));
         let a = app.clone();
         let webview = WebViewBuilder::new_with_web_context(&mut ctx)
-            .with_background_color((14, 15, 19, 255))
+            .with_background_color((r, g, b, 255))
             .with_devtools(cfg!(debug_assertions))
-            .with_custom_protocol("rewind".into(), move |_id, req| serve(&a, req))
+            .with_asynchronous_custom_protocol("rewind".into(), move |_id, req, reply| {
+                // Off the window's thread, so making a thumbnail or reading a slow disk can't freeze it.
+                let a = a.clone();
+                std::thread::spawn(move || reply.respond(serve(&a, req)));
+            })
             .with_ipc_handler(move |req: Request<String>| {
                 let msg = req.body().clone();
                 let (app, proxy) = (app.clone(), proxy.clone());
@@ -50,7 +77,28 @@ impl Ui {
             })
             .with_url("rewind://localhost/")
             .build(&window)?;
-        Ok(Self { webview, window, _ctx: ctx })
+        let ui = Self { webview, window, _ctx: ctx };
+        ui.paint_title_bar(&chrome);
+        Ok(ui)
+    }
+
+    /// Give the title bar the theme's colors and corners.
+    pub fn paint_title_bar(&self, c: &Value) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::*;
+        let hwnd = HWND(self.window.hwnd() as _);
+        let set = |attr: DWMWINDOWATTRIBUTE, v: u32| unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4);
+        };
+        let color = |k: &str, d: (u8, u8, u8)| {
+            let (r, g, b) = rgb(&c[k]).unwrap_or(d);
+            r as u32 | (g as u32) << 8 | (b as u32) << 16
+        };
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, c["dark"].as_bool().unwrap_or(true) as u32);
+        set(DWMWA_CAPTION_COLOR, color("bg", (17, 18, 20)));
+        set(DWMWA_TEXT_COLOR, color("text", (235, 236, 240)));
+        set(DWMWA_BORDER_COLOR, color("line", (45, 47, 53)));
+        set(DWMWA_WINDOW_CORNER_PREFERENCE, if c["round"] == true { DWMWCP_ROUND.0 as u32 } else { DWMWCP_DONOTROUND.0 as u32 });
     }
 }
 
@@ -59,14 +107,24 @@ impl Ui {
 fn serve(app: &App, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().to_string();
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+    if let Some((mime, data)) = page(path.trim_start_matches('/')) {
+        #[cfg(feature = "live-ui")]
+        if let Ok(d) = std::env::var("REWIND_UI") {
+            let name = path.trim_start_matches('/');
+            if let Ok(b) = std::fs::read(Path::new(&d).join(if name.is_empty() { "index.html" } else { name })) {
+                return respond(StatusCode::OK, mime, b, None);
+            }
+        }
+        return respond(StatusCode::OK, mime, data.to_vec(), None);
+    }
     let mut parts = path.trim_start_matches('/').splitn(2, '/');
     let kind = parts.next().unwrap_or("");
     let name = util::pct_decode(parts.next().unwrap_or(""));
     let file = match kind {
-        "" => return respond(StatusCode::OK, "text/html; charset=utf-8", INDEX.as_bytes().to_vec(), None),
         _ if !util::safe_name(&name) => None,
         "clip" => Some(app.lib.clips.join(&name)),
-        "thumb" => Some(app.lib.thumbs.join(&name)),
+        "thumb" => Some(app.lib.thumb(&name)),
+        "shot" => Some(shot::dir(&app.cfg.lock().unwrap()).join(&name)),
         "cache" => Some(app.lib.cache.join(&name)),
         "asset" => Some(app.lib.assets.join(&name)),
         _ => None,
@@ -91,7 +149,8 @@ fn respond(code: StatusCode, mime: &str, body: Vec<u8>, extra: Option<(u64, u64,
 
 fn mime_for(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-        Some("mp4") => "video/mp4",
+        Some("mp4" | "m4v" | "mov") => "video/mp4",
+        Some("webm") => "video/webm",
         Some("m4a") | Some("aac") => "audio/mp4",
         Some("mp3") => "audio/mpeg",
         Some("wav") => "audio/wav",
@@ -149,7 +208,7 @@ fn handle(app: &App, proxy: &EventLoopProxy<UserEvent>, msg: &str) {
     let res = run(app, proxy, cmd, args);
     let js = match res {
         Ok(data) => format!("window.__reply({id},true,{data})"),
-        Err(e) => format!("window.__reply({id},false,{})", json!(e.to_string())),
+        Err(e) => format!("window.__reply({id},false,{})", json!(format!("{e:#}"))),
     };
     let _ = proxy.send_event(UserEvent::Js(js));
 }
@@ -164,15 +223,61 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
 
 fn settings(app: &App) -> Value {
     let cfg = app.cfg.lock().unwrap().clone();
-    let monitors: Vec<Value> = util::monitors().into_iter().map(|(label, w, h)| json!({ "label": label, "w": w, "h": h })).collect();
+    let monitors: Vec<Value> = display::list()
+        .into_iter()
+        .map(|d| {
+            json!({
+                "index": d.index, "label": d.label(), "name": d.name, "w": d.w, "h": d.h, "hz": d.hz, "primary": d.primary,
+                "hdr": d.hdr, "hdrSupported": d.hdr_supported,
+                "sizes": config::RESOLUTIONS.map(|r| { let (w, h) = display::target_size(d.w, d.h, r); json!([w, h]) }),
+            })
+        })
+        .collect();
     json!({
         "config": cfg,
         "clipsDir": app.lib.clips.to_string_lossy(),
+        "shotsDir": shot::dir(&cfg).to_string_lossy(),
         "monitors": monitors,
         "medal": upload::medal_account(),
         "streamable": upload::streamable_account(),
+        "youtube": youtube::account(),
+        "youtubeClient": youtube::has_client(),
         "customSound": sound::custom_path().exists(),
+        "feedbackTo": feedback::recipient(&cfg).is_some(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "profile": std::env::var("REWIND_PROFILE").unwrap_or_default(),
     })
+}
+
+/// Take over the given settings (any subset of them) and apply what changed.
+fn change_settings(app: &App, proxy: &EventLoopProxy<UserEvent>, part: &Value) -> Result<bool> {
+    let (old, new) = {
+        let mut cfg = app.cfg.lock().unwrap();
+        let old = cfg.clone();
+        let mut v = serde_json::to_value(&old)?;
+        for (k, x) in part.as_object().into_iter().flatten() {
+            if k != "client_id" && v.get(k).is_some() {
+                v[k] = x.clone();
+            }
+        }
+        let mut new: Config = serde_json::from_value(v)?;
+        new.sanitize();
+        *cfg = new.clone();
+        config::save(&util::data_dir(), &new);
+        (old, new)
+    };
+    if new == old {
+        return Ok(false);
+    }
+    let restarted = app.rec.apply(new.clone());
+    if new.start_with_windows != old.start_with_windows {
+        util::set_autostart(new.start_with_windows);
+    }
+    if (new.sound_volume, new.custom_sound, new.beep) != (old.sound_volume, old.custom_sound, old.beep) {
+        sound::prepare(&new);
+    }
+    let _ = proxy.send_event(UserEvent::ConfigChanged);
+    Ok(restarted)
 }
 
 fn sign_in_reply(r: SignIn) -> Value {
@@ -183,6 +288,11 @@ fn sign_in_reply(r: SignIn) -> Value {
 }
 
 fn pick_files(title: &str, filters: &[(&str, &[&str])], many: bool) -> Vec<PathBuf> {
+    // For automatic tests: the "chosen" files, one per line, come from a text file.
+    #[cfg(feature = "live-ui")]
+    if let Some(t) = std::env::var("REWIND_PICK").ok().and_then(|p| std::fs::read_to_string(p).ok()) {
+        return t.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+    }
     let mut d = rfd::FileDialog::new().set_title(title);
     for (name, ext) in filters {
         d = d.add_filter(*name, ext);
@@ -194,23 +304,57 @@ fn pick_files(title: &str, filters: &[(&str, &[&str])], many: bool) -> Vec<PathB
     }
 }
 
+fn pick_folder(title: &str) -> Value {
+    match rfd::FileDialog::new().set_title(title).pick_folder() {
+        Some(p) => json!(p.to_string_lossy()),
+        None => json!(null),
+    }
+}
+
 fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) -> Result<Value> {
     let name = str_arg(args, "name");
-    Ok(match cmd {
+    // Long commands report how far they are; the page matches them by "op".
+    let progress = |p: f64| {
+        let _ = proxy.send_event(UserEvent::Js(format!("window.__event('progress',{})", json!({ "op": args["op"], "p": p }))));
+    };
+    let config = || app.cfg.lock().unwrap().clone();
+    let id = || args["id"].as_u64().unwrap_or(0);
+    let edit = || if args["edit"].is_null() { None } else { Some(args["edit"].clone()) };
+    match cmd {
         // library
-        "list" => app.lib.list(),
-        "status" => app.rec.status(),
-        "prepare" => app.lib.prepare(name)?,
-        "saveEdit" => {
-            let edit = if args["edit"].is_null() { None } else { Some(args["edit"].clone()) };
-            app.lib.save_edit(name, edit)?;
-            json!(true)
+        "list" => return Ok(app.lib.list()),
+        "status" => {
+            let mut s = app.rec.status();
+            s["soundLatency"] = json!(sound::last_latency_ms());
+            return Ok(s);
         }
-        "rename" => json!(app.lib.rename(name, str_arg(args, "title"))?),
+        "rename" => {
+            if app.jobs.uses(name) {
+                bail!("this clip is being exported or uploaded; wait for that or cancel it first");
+            }
+            let new = app.lib.rename(name, str_arg(args, "title"))?;
+            let mut open = app.open_clip.lock().unwrap();
+            if open.as_deref() == Some(name) {
+                *open = Some(new.clone());
+            }
+            return Ok(json!(new));
+        }
         "delete" => {
-            app.lib.delete(&names(args))?;
-            json!(true)
+            let l = names(args);
+            if l.iter().any(|n| app.jobs.uses(n)) {
+                bail!("a clip is still being exported or uploaded; wait for that or cancel it first");
+            }
+            app.lib.delete(&l)?
         }
+        "importVideos" => {
+            let files = pick_files("Add videos to your library", &[("Videos", &crate::library::VIDEO_EXTS)], true);
+            let mut added = Vec::new();
+            for f in files {
+                added.push(app.lib.import_video(&f, &progress)?);
+            }
+            return Ok(json!(added));
+        }
+        "favorite" => app.lib.set_favorite(&names(args), args["on"].as_bool().unwrap_or(true)),
         "deleteEverything" => {
             crate::uninstall::delete_everything(app, args["clips"].as_bool().unwrap_or(false))?;
             // Reply first, then quit; the removal script finishes after Rewind exits.
@@ -219,152 +363,198 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
                 std::thread::sleep(std::time::Duration::from_millis(1500));
                 let _ = p.send_event(UserEvent::Quit);
             });
-            json!(true)
         }
         "saveNow" => {
-            let _ = proxy.send_event(UserEvent::SaveClip);
-            json!(true)
+            sound::play();
+            let _ = proxy.send_event(UserEvent::SaveClip(util::qpc_secs()));
         }
         "openFolder" => {
-            let dir = if args["which"] == "exports" { &app.lib.ready } else { &app.lib.clips };
+            let dir = match str_arg(args, "which") {
+                "exports" => app.lib.ready.clone(),
+                "shots" => shot::dir(&config()),
+                _ => app.lib.clips.clone(),
+            };
+            let _ = std::fs::create_dir_all(&dir);
             let _ = std::process::Command::new("explorer").arg(dir).spawn();
-            json!(true)
         }
-        "showInFolder" => {
-            util::reveal(&app.lib.clips, &[app.lib.clips.join(name)]);
-            json!(true)
-        }
+        "showInFolder" => util::reveal(&app.lib.clips, &[app.lib.clip_path(name)?]),
 
         // categories
-        "addCategory" => {
-            app.lib.add_category(str_arg(args, "category"))?;
-            json!(true)
+        "addCategory" => app.lib.add_category(str_arg(args, "category"))?,
+        "renameCategory" => app.lib.rename_category(str_arg(args, "old"), str_arg(args, "new"))?,
+        "deleteCategory" => app.lib.delete_category(str_arg(args, "category")),
+        "setCategory" => app.lib.set_category(&names(args), str_arg(args, "category"), args["on"].as_bool().unwrap_or(true)),
+
+        // screenshots
+        "screenshot" => {
+            let _ = proxy.send_event(UserEvent::Screenshot { from_app: true });
         }
-        "renameCategory" => {
-            app.lib.rename_category(str_arg(args, "old"), str_arg(args, "new"))?;
-            json!(true)
+        "shots" => return Ok(shot::list(&config())),
+        "deleteShots" => shot::delete(&config(), &names(args))?,
+        "showShot" => {
+            let dir = shot::dir(&config());
+            if !util::safe_name(name) || !dir.join(name).exists() {
+                bail!("that screenshot is gone");
+            }
+            util::reveal(&dir, &[dir.join(name)]);
         }
-        "deleteCategory" => {
-            app.lib.delete_category(str_arg(args, "category"));
-            json!(true)
+
+        // archive
+        "archiveInfo" => return Ok(archive::summary(app, config().archive_months)),
+        "archiveNow" => {
+            let c = config();
+            let r = archive::run(app, c.archive_months, c.archive_shrink, &|i, n| progress(i as f64 / n.max(1) as f64));
+            let _ = proxy.send_event(UserEvent::Js("window.__event('library',null)".into()));
+            return r;
         }
-        "setCategory" => {
-            app.lib.set_category(&names(args), str_arg(args, "category"), args["on"].as_bool().unwrap_or(true));
-            json!(true)
-        }
+        "archiveStop" => archive::STOP.store(true, std::sync::atomic::Ordering::SeqCst),
+        "restore" => return Ok(json!(archive::restore(app, name)?)),
+        "locateArchive" => archive::locate(app, name)?,
+        "deleteArchived" => archive::delete(app, name)?,
 
         // sharing
         "share" => {
-            let list = names(args);
-            if list.is_empty() {
-                bail!("pick at least one clip");
-            }
             let target = match str_arg(args, "target") {
-                "" => app.cfg.lock().unwrap().upload_target.clone(),
+                "" => config().upload_target,
                 t => t.to_string(),
             };
-            for n in &list {
-                app.lib.clip_path(n)?;
+            let target = if target == "none" { "export".into() } else { target };
+            let mut sources: Vec<Source> = names(args).into_iter().map(Source::Clip).collect();
+            if let Some(p) = args["project"].as_str() {
+                sources.push(Source::Project(p.into()));
             }
-            let tx = app.share.lock().unwrap();
-            if target == "none" || target == "export" {
-                let _ = tx.send(Job::Export { names: list.clone() });
-            } else {
-                for n in &list {
-                    let _ = tx.send(Job::Upload { name: n.clone(), target: target.clone() });
-                }
+            if sources.is_empty() {
+                bail!("pick at least one clip");
             }
-            json!(list.len())
+            let mut ids = Vec::new();
+            for s in sources {
+                let title = match str_arg(args, "title").trim() {
+                    "" => share::default_title(app, &s)?,
+                    t => t.chars().take(200).collect(),
+                };
+                let req = ShareRequest { source: s, target: target.clone(), title: title.clone(), description: str_arg(args, "description").into(), privacy: str_arg(args, "privacy").into() };
+                ids.push(app.jobs.add(req, title));
+            }
+            return Ok(json!(ids));
         }
-        "copyText" => json!(util::set_clipboard(str_arg(args, "text"))),
+        "jobs" => return Ok(app.jobs.list()),
+        "cancelJob" => app.jobs.cancel(id()),
+        "retryJob" => app.jobs.retry(id()),
+        "dismissJob" => app.jobs.dismiss(args["id"].as_u64()),
+        "comments" => {
+            let u = app.lib.meta(name).uploads.into_iter().rev().find(|u| u.target == "medal").ok_or_else(|| anyhow!("this clip isn't on Medal yet"))?;
+            // Uploads from before version 3 only kept the link, which ends with the id.
+            let cid = if u.id.is_empty() { u.url.rsplit('/').next().unwrap_or("").to_string() } else { u.id };
+            let mut v = upload::medal_comments(&cid, args["after"].as_str(), &config().client_id)?;
+            v["url"] = json!(u.url);
+            return Ok(v);
+        }
+        "copyText" => return Ok(json!(util::set_clipboard(str_arg(args, "text")))),
         "openUrl" => {
             let url = str_arg(args, "url");
-            if !(url.starts_with("https://medal.tv/") || url.starts_with("https://streamable.com/")) {
-                bail!("only Medal and Streamable links can be opened");
+            let ok = ["https://medal.tv/", "https://streamable.com/", "https://youtu.be/", "https://github.com/Aybarsatak/", "https://console.cloud.google.com/", "https://formsubmit.co/"];
+            if !ok.iter().any(|p| url.starts_with(p)) {
+                bail!("Rewind only opens links to its own page and to the sites it uploads to");
             }
-            let _ = std::process::Command::new("explorer").arg(url).spawn();
-            json!(true)
+            util::open_url(url);
         }
 
         // accounts
-        "medalSignIn" => {
-            let cid = app.cfg.lock().unwrap().client_id.clone();
-            sign_in_reply(upload::medal_sign_in(str_arg(args, "login"), str_arg(args, "password"), &cid)?)
-        }
+        "medalSignIn" => return Ok(sign_in_reply(upload::medal_sign_in(str_arg(args, "login"), str_arg(args, "password"), &config().client_id)?)),
         "medalCode" => {
-            let cid = app.cfg.lock().unwrap().client_id.clone();
-            sign_in_reply(upload::medal_verify_code(str_arg(args, "challenge"), str_arg(args, "code"), args["recovery"].as_bool().unwrap_or(false), &cid)?)
+            return Ok(sign_in_reply(upload::medal_verify_code(str_arg(args, "challenge"), str_arg(args, "code"), args["recovery"].as_bool().unwrap_or(false), &config().client_id)?))
         }
-        "medalSignOut" => {
-            upload::medal_sign_out();
-            json!(true)
+        "medalSignOut" => upload::medal_sign_out(),
+        "streamableSignIn" => upload::streamable_sign_in(str_arg(args, "email"), str_arg(args, "password"))?,
+        "streamableSignOut" => upload::streamable_sign_out(),
+        "youtubeClient" => youtube::set_client(str_arg(args, "clientId"), str_arg(args, "secret"))?,
+        "youtubeForgetClient" => {
+            youtube::sign_out();
+            youtube::forget_client();
         }
-        "streamableSignIn" => {
-            upload::streamable_sign_in(str_arg(args, "email"), str_arg(args, "password"))?;
-            json!(true)
-        }
-        "streamableSignOut" => {
-            upload::streamable_sign_out();
-            json!(true)
-        }
+        "youtubeSignIn" => youtube::sign_in(&|u| {
+            util::open_url(u);
+        })?,
+        "youtubeCancelSignIn" => youtube::cancel_sign_in(),
+        "youtubeSignOut" => youtube::sign_out(),
 
         // settings
-        "getSettings" => settings(app),
+        "getSettings" => return Ok(settings(app)),
         "setSettings" => {
-            let mut new: Config = serde_json::from_value(args["config"].clone())?;
-            let old = app.cfg.lock().unwrap().clone();
-            new.client_id = old.client_id.clone();
-            new.sanitize();
-            let restarted = app.rec.apply(new.clone())?;
-            *app.cfg.lock().unwrap() = new.clone();
-            config::save(&util::data_dir(), &new);
-            if new.start_with_windows != old.start_with_windows {
-                util::set_autostart(new.start_with_windows);
-            }
-            if new.sound_volume != old.sound_volume || new.custom_sound != old.custom_sound {
-                sound::prepare(&new);
-            }
-            let _ = proxy.send_event(UserEvent::ConfigChanged(new));
-            json!({ "restarted": restarted, "settings": settings(app) })
+            let restarted = change_settings(app, proxy, &args["config"])?;
+            return Ok(json!({ "restarted": restarted, "settings": settings(app) }));
+        }
+        // Colors and layout: only stored, nothing else reacts to them.
+        "setUi" => {
+            let mut cfg = app.cfg.lock().unwrap();
+            cfg.ui = args["ui"].clone();
+            config::save(&util::data_dir(), &cfg);
+            let _ = proxy.send_event(UserEvent::Chrome(cfg.ui["chrome"].clone()));
         }
         "chooseSound" => {
-            let Some(p) = pick_files("Choose a clip sound", &[("Sounds", &["mp3", "wav", "ogg", "m4a", "flac", "opus", "aac"])], false).pop() else {
+            let Some(p) = pick_files("Choose a clip sound", &[("Sounds", &crate::library::AUDIO_EXTS)], false).pop() else {
                 return Ok(json!(false));
             };
             sound::set_custom(&p)?;
-            let mut cfg = app.cfg.lock().unwrap();
-            cfg.custom_sound = true;
-            config::save(&util::data_dir(), &cfg);
-            sound::prepare(&cfg);
-            drop(cfg);
-            sound::play();
-            json!(true)
-        }
-        "testSound" => {
-            sound::play();
-            json!(true)
-        }
-        "chooseClipsFolder" => match rfd::FileDialog::new().set_title("Folder for clips").pick_folder() {
-            Some(p) => json!(p.to_string_lossy()),
-            None => json!(null),
-        },
-
-        // editor assets
-        "importAssets" => {
-            let kind = str_arg(args, "kind");
-            let filters: &[(&str, &[&str])] = if kind == "audio" {
-                &[("Sounds and music", &["mp3", "wav", "ogg", "m4a", "aac", "flac", "opus"])]
-            } else {
-                &[("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])]
-            };
-            let files = pick_files(if kind == "audio" { "Add sounds" } else { "Add pictures" }, filters, true);
-            let mut out = Vec::new();
-            for f in files {
-                out.push(app.lib.import_asset(&f)?);
+            if !change_settings(app, proxy, &json!({ "custom_sound": true }))? {
+                sound::prepare(&config()); // same setting, other file
             }
-            json!(out)
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            sound::play_always();
         }
-        "textAsset" => json!(app.lib.save_png_asset(str_arg(args, "dataUrl"))?),
-        _ => return Err(anyhow!("unknown command {cmd}")),
-    })
+        "testSound" => sound::play_always(),
+        "chooseFolder" => return Ok(pick_folder(if str_arg(args, "which") == "shots" { "Folder for screenshots" } else { "Folder for clips" })),
+
+        // updates and feedback
+        "update" => return Ok(app.update.view()),
+        "updateCheck" => return Ok(json!(update::check(app, proxy, false)?)),
+        "updateDownload" => update::download(app, proxy)?,
+        "updateCancel" => app.update.cancel(),
+        "updateInstall" => {
+            update::install(app, proxy)?;
+            let p = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let _ = p.send_event(UserEvent::Quit);
+            });
+        }
+        "diagnostics" => return Ok(json!(feedback::diagnostics(app))),
+        "feedback" => return feedback::send(app, str_arg(args, "kind"), str_arg(args, "message"), str_arg(args, "replyTo").trim(), args["diagnostics"].as_bool().unwrap_or(false)),
+        "feedbackIssue" => {
+            // The user sees and sends it themselves on GitHub.
+            let mut body = str_arg(args, "message").to_string();
+            if args["diagnostics"].as_bool().unwrap_or(false) {
+                body += &format!("\n\n```\n{}\n```", feedback::diagnostics(app));
+            }
+            let title = if str_arg(args, "kind") == "bug" { "Bug: " } else { "Feedback: " };
+            let body: String = body.chars().take(5000).collect();
+            util::open_url(&format!("{}?title={}&body={}", feedback::ISSUES, util::pct_encode(title), util::pct_encode(&body)));
+        }
+
+        // editor
+        "openClip" => *app.open_clip.lock().unwrap() = Some(name.to_string()).filter(|n| !n.is_empty()),
+        "prepare" => return app.lib.prepare(name, &progress),
+        "saveEdit" => app.lib.save_edit(name, edit())?,
+        "newProject" => return Ok(json!(app.lib.new_project(str_arg(args, "title"), args["edit"].clone()))),
+        "project" => return Ok(json!(app.lib.project(str_arg(args, "project"))?)),
+        "saveProject" => app.lib.save_project(str_arg(args, "project"), args["title"].as_str(), edit())?,
+        "deleteProject" => app.lib.delete_project(str_arg(args, "project")),
+        "importAssets" => {
+            use crate::library::{AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS};
+            let pictures: Vec<&str> = IMAGE_EXTS.iter().copied().chain(["gif"]).collect();
+            let all: Vec<&str> = VIDEO_EXTS.iter().chain(&pictures).chain(&AUDIO_EXTS).copied().collect();
+            let filters: &[(&str, &[&str])] = &[("Videos, pictures, GIFs and sounds", &all), ("Videos", &VIDEO_EXTS), ("Pictures and GIFs", &pictures), ("Sounds and music", &AUDIO_EXTS)];
+            let (mut out, mut failed) = (Vec::new(), Vec::new());
+            for f in pick_files("Import into the editor", filters, true) {
+                match app.lib.import_asset(&f, &progress) {
+                    Ok(v) => out.push(v),
+                    Err(e) => failed.push(format!("{e:#}")),
+                }
+            }
+            return Ok(json!({ "added": out, "failed": failed }));
+        }
+        "textAsset" => return Ok(json!(app.lib.save_png_asset(str_arg(args, "dataUrl"))?)),
+        _ => bail!("unknown command {cmd}"),
+    }
+    Ok(json!(true))
 }

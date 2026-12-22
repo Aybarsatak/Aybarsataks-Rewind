@@ -15,8 +15,10 @@ const PROGRAM_FILES: [&str; 6] = ["Rewind.exe", "ffmpeg.exe", "README.txt", "LIC
 /// Forget everything Rewind left outside its folders: autostart and upload sign-ins.
 fn forget_pc_settings() {
     util::set_autostart(false);
-    util::cred_delete(&util::cred_target("Medal"));
-    util::cred_delete(&util::cred_target("Streamable"));
+    crate::youtube::sign_out(); // also cancels the permission at Google
+    for site in ["Medal", "Streamable", "YouTubeClient"] {
+        util::cred_delete(&util::cred_target(site));
+    }
 }
 
 /// `Rewind.exe --cleanup`, run by the uninstaller before it removes the program files:
@@ -42,8 +44,10 @@ pub fn delete_everything(app: &App, clips: bool) -> Result<()> {
         let names: Vec<String> =
             list["clips"].as_array().map(|a| a.iter().filter_map(|c| c["name"].as_str().map(String::from)).collect()).unwrap_or_default();
         app.lib.delete(&names).context("couldn't move the clips to the Recycle Bin")?;
-        if app.lib.ready.exists() && !util::recycle(&[app.lib.ready.clone()]) {
-            anyhow::bail!("couldn't move the Exports folder to the Recycle Bin");
+        for dir in [app.lib.ready.clone(), crate::archive::root(&app.lib)] {
+            if dir.exists() && !util::recycle(&[dir.clone()]) {
+                anyhow::bail!("couldn't move {} to the Recycle Bin", dir.display());
+            }
         }
         // Remove the clips folder too if Rewind's files were all that was in it.
         let _ = std::fs::remove_dir(&app.lib.clips);

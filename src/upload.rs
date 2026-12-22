@@ -1,24 +1,25 @@
 //! Uploading to Medal and Streamable.
 //!
 //! Medal has no public upload API: this follows what Medal's own desktop app does
-//! (see docs/medal-upload.md). Streamable's upload endpoint is undocumented but
+//! with the user's own sign-in. Streamable's upload endpoint is undocumented but
 //! long-standing. Logins are kept in Windows Credential Manager, never in files.
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
+use crate::render::Cancel;
 use crate::util;
 
 const MEDAL_API: &str = "https://api-v2.medal.tv";
 /// Medal's catch-all, non-game category (used when the game isn't known to Medal).
 const MEDAL_DEFAULT_CATEGORY: &str = "3_6Tqqmcd";
-const USER_AGENT: &str = concat!("Rewind/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("Rewind/", env!("CARGO_PKG_VERSION"));
 
-fn agent() -> ureq::Agent {
+pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(15)))
@@ -31,29 +32,134 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Reports upload progress (0..1) as the body is read.
-struct Progress<'a, R> {
+/// Hands the body to the network piece by piece: reports how much is on its way, and
+/// breaks the connection off as soon as the job is cancelled.
+struct Body<'a, R> {
     inner: R,
     sent: u64,
-    total: u64,
-    last: f64,
-    cb: &'a dyn Fn(f64),
+    last: u64,
+    cancel: &'a Cancel,
+    cb: &'a dyn Fn(u64),
 }
 
-impl<R: Read> Read for Progress<'_, R> {
+impl<R: Read> Read for Body<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
+        if self.cancel.is_set() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        // Small steps, so progress is honest and cancelling is quick.
+        let n = buf.len().min(64 << 10);
+        let n = self.inner.read(&mut buf[..n])?;
         self.sent += n as u64;
-        let p = self.sent as f64 / self.total.max(1) as f64;
-        if p - self.last >= 0.01 || p >= 1.0 {
-            self.last = p;
-            (self.cb)(p.min(1.0));
+        if self.sent - self.last >= 128 << 10 || n == 0 {
+            self.last = self.sent;
+            (self.cb)(self.sent);
         }
         Ok(n)
     }
 }
 
-fn read_json(mut r: ureq::http::Response<ureq::Body>) -> (u16, Value) {
+/// Send a file to a resumable upload address (Google's protocol, used by both Medal's
+/// storage and YouTube) in 8 MB steps. A dropped connection continues where it stopped.
+/// `progress` gets (bytes sent, total).
+pub fn send_resumable(session: &str, auth: Option<&str>, file: &Path, cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<ureq::http::Response<ureq::Body>> {
+    const STEP: u64 = 8 << 20;
+    // "308" means "go on" here, not a redirect.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(120)))
+        .user_agent(USER_AGENT)
+        .build()
+        .into();
+    let total = std::fs::metadata(file)?.len();
+    let mut f = std::fs::File::open(file)?;
+    let put = |len: u64, range: String| {
+        let r = agent.put(session).header("content-length", len.to_string()).header("content-range", range);
+        match auth {
+            Some(a) => r.header("authorization", a),
+            None => r,
+        }
+    };
+    let stored = |r: &ureq::http::Response<ureq::Body>| -> u64 {
+        r.headers().get("range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('-').next()?.parse::<u64>().ok()).map(|n| n + 1).unwrap_or(0)
+    };
+    let abort = || {
+        // Tell the storage to throw away what it has.
+        let r = agent.delete(session);
+        let _ = match auth {
+            Some(a) => r.header("authorization", a),
+            None => r,
+        }
+        .call();
+    };
+    let (mut at, mut tries) = (0u64, 0);
+    loop {
+        if cancel.is_set() {
+            abort();
+            bail!("cancelled");
+        }
+        f.seek(SeekFrom::Start(at))?;
+        let len = STEP.min(total - at);
+        let mut body = Body { inner: (&mut f).take(len), sent: 0, last: 0, cancel, cb: &|n| progress(at + n, total) };
+        let sent = put(len, format!("bytes {at}-{}/{total}", (at + len).saturating_sub(1))).send(ureq::SendBody::from_reader(&mut body));
+        let r = match sent {
+            Ok(r) if r.status().as_u16() < 500 => r,
+            other => {
+                if cancel.is_set() {
+                    continue;
+                }
+                tries += 1;
+                if tries > 5 {
+                    return match other {
+                        Ok(r) => Err(anyhow!("the site has a problem right now ({})", r.status().as_u16())),
+                        Err(_) => Err(anyhow!("the connection was lost during the upload")),
+                    };
+                }
+                // Wait a little, then ask how much arrived.
+                for _ in 0..tries * 15 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if cancel.is_set() {
+                        break;
+                    }
+                }
+                if let Ok(r) = put(0, format!("bytes */{total}")).send_empty() {
+                    match r.status().as_u16() {
+                        308 => at = stored(&r),
+                        200 | 201 => return Ok(r),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+        };
+        match r.status().as_u16() {
+            308 => {
+                let now = stored(&r);
+                if now > at {
+                    tries = 0;
+                }
+                at = now;
+                progress(at, total);
+            }
+            200 | 201 => {
+                progress(total, total);
+                return Ok(r);
+            }
+            _ => return Ok(r), // the caller explains the refusal
+        }
+    }
+}
+
+/// What a finished upload looks like.
+pub struct Uploaded {
+    pub url: String,
+    pub id: String,
+}
+
+pub fn read_json(mut r: ureq::http::Response<ureq::Body>) -> (u16, Value) {
     let status = r.status().as_u16();
     let text = r.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
@@ -153,7 +259,7 @@ pub fn medal_verify_code(challenge: &str, code: &str, recovery: bool, client_id:
 
 impl Medal {
     fn load(client_id: &str) -> Result<Self> {
-        let (user_id, key) = util::cred_read(&util::cred_target("Medal")).ok_or_else(|| anyhow!("sign in to Medal first (Settings → Sharing)"))?;
+        let (user_id, key) = util::cred_read(&util::cred_target("Medal")).ok_or_else(|| anyhow!("sign in to Medal first (Settings → Sharing and accounts)"))?;
         Ok(Self { agent: agent(), user_id, key, client_id: client_id.into() })
     }
 
@@ -199,12 +305,15 @@ impl Medal {
         })
     }
 
-    fn upload(&self, file: &Path, title: &str, game: Option<&str>, duration: f64, public: bool, progress: &dyn Fn(f64)) -> Result<String> {
+    #[allow(clippy::too_many_arguments)]
+    fn upload(&self, file: &Path, title: &str, description: &str, game: Option<&str>, duration: f64, public: bool, cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<Uploaded> {
         let size = std::fs::metadata(file)?.len();
         let (category, slug, risk) = match game.and_then(|g| self.find_game(g)) {
             Some((id, slug)) => (id, slug, 0),
             None => (MEDAL_DEFAULT_CATEGORY.to_string(), None, 1),
         };
+
+        cancel.check()?;
 
         // 1. Create the clip on Medal.
         let (st, content) = self.post(
@@ -214,8 +323,9 @@ impl Medal {
                 "videoLengthSeconds": duration,
                 "localContentUrl": file.to_string_lossy(),
                 "contentTitle": title,
-                "contentDescription": "",
-                "contentType": 21,
+                "contentDescription": description,
+                // A recorded clip. (21 would be "uploaded file", which Medal shows as an external one.)
+                "contentType": 15,
                 "clientId": self.client_id,
                 "tags": [],
                 "userSaved": 0,
@@ -256,15 +366,7 @@ impl Medal {
 
             // 4. Send the file.
             let crc = crc32c_file(file)?;
-            let f = std::fs::File::open(file)?;
-            let mut body = Progress { inner: f, sent: 0, total: size, last: 0.0, cb: progress };
-            let r = self
-                .agent
-                .put(&session)
-                .header("content-length", size.to_string())
-                .header("content-range", format!("bytes 0-{}/{}", size.saturating_sub(1), size))
-                .send(ureq::SendBody::from_reader(&mut body))
-                .context("the upload was interrupted")?;
+            let r = send_resumable(&session, None, file, cancel, progress)?;
             let st = r.status().as_u16();
             if st != 200 && st != 201 {
                 bail!("Medal's storage rejected the file ({st})");
@@ -276,6 +378,7 @@ impl Medal {
                     bail!("the uploaded file was damaged on the way (checksum mismatch), try again");
                 }
             }
+            cancel.check()?;
             // 5. Confirm the checksum so Medal starts processing.
             if let Some(task) = task {
                 let (st, v) = self.post(&format!("/tasks/{task}/checksum"), &json!({ "crc32c": local }))?;
@@ -288,21 +391,82 @@ impl Medal {
             if st >= 400 {
                 return Err(api_error("publishing the clip", st, &v));
             }
-            Ok(())
+            cancel.check()
         })();
         if let Err(e) = result {
-            delete();
+            delete(); // nothing half-finished stays on Medal
             return Err(e);
         }
-        Ok(match slug {
+        let url = match slug {
             Some(s) => format!("https://medal.tv/games/{s}/clips/{content_id}"),
             None => format!("https://medal.tv/clips/{content_id}"),
-        })
+        };
+        Ok(Uploaded { url, id: content_id })
+    }
+
+    fn comments(&self, content_id: &str, after: Option<&str>) -> Result<Value> {
+        let next = after.map(|a| format!("&next={}", util::pct_encode(a))).unwrap_or_default();
+        let (st, v) = self.get(&format!(
+            "/content/{content_id}/comments?limit=50&sortDirection=desc&sortBy=created&includeChildComments=true&newPagination=true&includeDeletedParentComments=false{next}"
+        ))?;
+        match st {
+            404 | 410 => bail!("this clip isn't on Medal any more"),
+            s if s >= 400 => return Err(api_error("reading the comments", st, &v)),
+            _ => {}
+        }
+        parse_comments(&v).ok_or_else(|| anyhow!("Medal's answer has a form Rewind doesn't know, so its comments can't be shown here"))
     }
 }
 
-pub fn medal_upload(file: &Path, title: &str, game: Option<&str>, duration: f64, public: bool, client_id: &str, progress: &dyn Fn(f64)) -> Result<String> {
-    Medal::load(client_id)?.upload(file, title, game, duration, public, progress)
+/// Medal's comment list in Rewind's own simple form. None if it isn't one.
+fn parse_comments(v: &Value) -> Option<Value> {
+    let list = v["items"].as_array().or(v["comments"].as_array()).or(v["data"].as_array()).or(v.as_array())?;
+    fn one(c: &Value) -> Option<Value> {
+        if c["deleted"] == true || c["isDeleted"] == true {
+            return None;
+        }
+        let text = ["comment", "text", "content", "body", "message"].iter().find_map(|k| c[*k].as_str())?;
+        let who = ["poster", "user", "author", "commenter"].iter().map(|k| &c[*k]).find(|u| u.is_object()).unwrap_or(c);
+        let name = ["displayName", "userName", "username", "name"].iter().find_map(|k| who[*k].as_str()).filter(|n| !n.is_empty()).unwrap_or("Someone");
+        // Milliseconds, seconds, or an ISO date.
+        let at = ["created", "createdAt", "timestamp", "time"].iter().map(|k| &c[*k]).find(|t| !t.is_null()).map(|t| match t.as_f64() {
+            Some(n) if n < 1e11 => json!(n * 1000.0),
+            Some(n) => json!(n),
+            None => t.clone(),
+        });
+        let replies: Vec<Value> = ["children", "childComments", "replies"].iter().find_map(|k| c[*k].as_array().or(c[*k]["items"].as_array())).into_iter().flatten().filter_map(one).collect();
+        let likes = ["likes", "likeCount", "likesCount"].iter().find_map(|k| c[*k].as_u64()).unwrap_or(0);
+        Some(json!({ "user": name, "text": text, "at": at, "likes": likes, "replies": replies }))
+    }
+    let out: Vec<Value> = list.iter().filter_map(one).collect();
+    if out.is_empty() && list.iter().any(|c| c["deleted"] != true && c["isDeleted"] != true) {
+        return None; // there are comments, but in an unknown shape
+    }
+    let next = v["meta"]["next"].as_str().map(String::from).or(v["meta"]["next"].as_u64().map(|n| n.to_string()));
+    Some(json!({ "comments": out, "next": next }))
+}
+
+/// The comments of a clip uploaded to Medal, newest first.
+pub fn medal_comments(content_id: &str, after: Option<&str>, client_id: &str) -> Result<Value> {
+    if content_id.is_empty() || !content_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        bail!("this upload has no Medal clip id");
+    }
+    Medal::load(client_id)?.comments(content_id, after)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn medal_upload(
+    file: &Path,
+    title: &str,
+    description: &str,
+    game: Option<&str>,
+    duration: f64,
+    public: bool,
+    client_id: &str,
+    cancel: &Cancel,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Uploaded> {
+    Medal::load(client_id)?.upload(file, title, description, game, duration, public, cancel, progress)
 }
 
 fn crc32c_file(path: &Path) -> Result<u32> {
@@ -351,8 +515,8 @@ pub fn streamable_sign_in(email: &str, password: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn streamable_upload(file: &Path, title: &str, progress: &dyn Fn(f64)) -> Result<String> {
-    let (user, pass) = util::cred_read(&util::cred_target("Streamable")).ok_or_else(|| anyhow!("sign in to Streamable first (Settings → Sharing)"))?;
+pub fn streamable_upload(file: &Path, title: &str, cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<Uploaded> {
+    let (user, pass) = util::cred_read(&util::cred_target("Streamable")).ok_or_else(|| anyhow!("sign in to Streamable first (Settings → Sharing and accounts)"))?;
     let size = std::fs::metadata(file)?.len();
     let boundary = format!("----RewindBoundary{:x}", util::qpc_hns());
     let clean_title: String = title.chars().filter(|c| !c.is_control() && *c != '"').collect();
@@ -363,18 +527,136 @@ pub fn streamable_upload(file: &Path, title: &str, progress: &dyn Fn(f64)) -> Re
     let total = head.len() as u64 + size + tail.len() as u64;
     let f = std::fs::File::open(file)?;
     let chained = std::io::Cursor::new(head.into_bytes()).chain(f).chain(std::io::Cursor::new(tail.into_bytes()));
-    let mut body = Progress { inner: chained, sent: 0, total, last: 0.0, cb: progress };
+    let mut body = Body { inner: chained, sent: 0, last: 0, cancel, cb: &|n| progress(n, total) };
     let r = agent()
         .post("https://api.streamable.com/upload")
         .header("authorization", basic(&user, &pass))
         .header("content-type", format!("multipart/form-data; boundary={boundary}"))
         .header("content-length", total.to_string())
         .send(ureq::SendBody::from_reader(&mut body))
-        .context("the upload was interrupted")?;
+        .map_err(|_| if cancel.is_set() { anyhow!("cancelled") } else { anyhow!("the connection was lost during the upload") })?;
     let (st, v) = read_json(r);
     if st >= 400 {
         return Err(api_error("Streamable upload", st, &v));
     }
     let code = v["shortcode"].as_str().ok_or_else(|| anyhow!("Streamable didn't return a link"))?;
-    Ok(format!("https://streamable.com/{code}"))
+    Ok(Uploaded { url: format!("https://streamable.com/{code}"), id: code.into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::{Arc, Mutex};
+
+    /// A tiny stand-in for Google's upload storage. `drop_at`: break the connection once
+    /// when this many bytes have arrived.
+    fn storage(drop_at: Option<usize>, slow: bool) -> (String, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/session", l.local_addr().unwrap());
+        let (got, log) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let (g, lg) = (got.clone(), log.clone());
+        std::thread::spawn(move || {
+            let mut drop_at = drop_at;
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(s);
+                'conn: loop {
+                    let (mut first, mut len, mut range) = (String::new(), 0usize, String::new());
+                    if r.read_line(&mut first).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                        let h = h.to_lowercase();
+                        len = h.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()).unwrap_or(len);
+                        range = h.strip_prefix("content-range:").map(|v| v.trim().to_string()).unwrap_or(range);
+                    }
+                    lg.lock().unwrap().push(format!("{} {range}", first.split(' ').next().unwrap()));
+                    let mut left = len;
+                    let mut buf = vec![0u8; 65536];
+                    while left > 0 {
+                        let k = left.min(buf.len());
+                        let Ok(n) = r.read(&mut buf[..k]) else { break 'conn };
+                        if n == 0 {
+                            break 'conn;
+                        }
+                        g.lock().unwrap().extend_from_slice(&buf[..n]);
+                        left -= n;
+                        if slow {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        if drop_at.is_some_and(|d| g.lock().unwrap().len() >= d) {
+                            drop_at = None;
+                            break 'conn;
+                        }
+                    }
+                    let have = g.lock().unwrap().len();
+                    let total: usize = range.rsplit('/').next().and_then(|t| t.parse().ok()).unwrap_or(usize::MAX);
+                    let head = if first.starts_with("DELETE") {
+                        "HTTP/1.1 499 Cancelled\r\n".to_string()
+                    } else if have >= total {
+                        "HTTP/1.1 200 OK\r\n".into()
+                    } else {
+                        format!("HTTP/1.1 308 Resume\r\n{}", if have > 0 { format!("Range: bytes=0-{}\r\n", have - 1) } else { String::new() })
+                    };
+                    let _ = r.get_mut().write_all(format!("{head}Content-Length: 0\r\n\r\n").as_bytes());
+                }
+            }
+        });
+        (url, got, log)
+    }
+
+    fn file(size: usize) -> (std::path::PathBuf, Vec<u8>) {
+        let p = std::env::temp_dir().join(format!("rewind-up-{}-{size}", util::qpc_hns()));
+        let data: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        (p, data)
+    }
+
+    #[test]
+    fn upload_survives_a_dropped_connection() {
+        let (url, got, _) = storage(Some(11_000_000), false);
+        let (p, data) = file(20_000_000);
+        let r = send_resumable(&url, None, &p, &Cancel::default(), &|_, _| {}).unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert!(*got.lock().unwrap() == data, "every byte arrived once, in order");
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn cancel_stops_the_upload_at_once() {
+        let (url, got, log) = storage(None, true);
+        let (p, _) = file(30_000_000);
+        let c = Arc::new(Cancel::default());
+        let c2 = c.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            c2.cancel();
+            std::time::Instant::now()
+        });
+        let e = send_resumable(&url, None, &p, &c, &|_, _| {}).err().unwrap();
+        let took = t.join().unwrap().elapsed();
+        assert_eq!(e.to_string(), "cancelled");
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        std::thread::sleep(Duration::from_millis(1500));
+        let after = got.lock().unwrap().len();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(after, got.lock().unwrap().len(), "nothing is sent afterwards");
+        assert!(after < 30_000_000);
+        assert!(log.lock().unwrap().last().unwrap().starts_with("DELETE"), "the storage was told to discard it");
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn comments_in_known_and_unknown_shapes() {
+        let v = json!({ "items": [{ "comment": "nice", "poster": { "userName": "bob" }, "created": 1700000000000u64, "likes": 3, "childComments": [{ "comment": "ty", "poster": { "userName": "me" } }] }], "meta": { "next": "abc" } });
+        let c = parse_comments(&v).unwrap();
+        assert_eq!((&c["comments"][0]["user"], &c["comments"][0]["replies"][0]["text"], &c["next"]), (&json!("bob"), &json!("ty"), &json!("abc")));
+        assert_eq!(parse_comments(&json!({ "items": [] })).unwrap()["comments"], json!([]));
+        assert!(parse_comments(&json!({ "items": [{ "weird": 1 }] })).is_none());
+        assert!(parse_comments(&json!({ "error": "x" })).is_none());
+    }
 }

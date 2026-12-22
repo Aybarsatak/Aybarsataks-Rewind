@@ -4,7 +4,7 @@
 ; Installs for the current user only (no admin prompt), adds Start menu and desktop
 ; shortcuts, optionally starts with Windows, and registers an uninstaller.
 
-#define AppVersion "2.1.0"
+#define AppVersion "3.0.0"
 #define AppName "Aybarsatak's Rewind"
 
 [Setup]
@@ -23,6 +23,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir=..\release
+SetupIconFile=..\assets\icon.ico
+VersionInfoVersion={#AppVersion}
 OutputBaseFilename=Aybarsataks-Rewind-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
@@ -31,6 +33,7 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\Rewind.exe
 CloseApplications=yes
 RestartApplications=no
+Uninstallable=not IsPortable
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"
@@ -45,14 +48,46 @@ Source: "..\release\stage\FFmpeg-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreve
 Source: "..\release\stage\FFmpeg-SOURCE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Rewind.exe"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Rewind.exe"; Check: not IsPortable
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Rewind.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Rewind.exe"; Parameters: "--autostart=on"; Flags: runhidden waituntilterminated; Tasks: startup
-Filename: "{app}\Rewind.exe"; Parameters: "--autostart=off"; Flags: runhidden waituntilterminated; Tasks: not startup
+Filename: "{app}\Rewind.exe"; Parameters: "--autostart=on"; Flags: runhidden waituntilterminated; Tasks: startup; Check: not IsUpdate
+Filename: "{app}\Rewind.exe"; Parameters: "--autostart=off"; Flags: runhidden waituntilterminated; Tasks: not startup; Check: not IsUpdate
 Filename: "{app}\Rewind.exe"; Description: "Open {#AppName} now"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\Rewind.exe"; Parameters: "--updated"; Flags: nowait; Check: IsUpdate
 
 [UninstallRun]
 ; Closes a running Rewind, then removes start-with-Windows, sign-ins and its data folder.
 Filename: "{app}\Rewind.exe"; Parameters: "--cleanup"; Flags: runhidden waituntilterminated; RunOnceId: "RewindCleanup"
+
+[Code]
+// Rewind's own updater runs this setup with /UPDATE=1: keep the user's choices, wait for
+// Rewind to close, and open it again afterwards.
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+// Updating the ZIP version: only its files change.
+function IsPortable: Boolean;
+begin
+  Result := ExpandConstant('{param:PORTABLE|0}') = '1';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  if IsUpdate then
+  begin
+    for I := 1 to 60 do
+    begin
+      if not CheckForMutexes('Local\Rewind.SingleInstance') then
+        Exit;
+      Sleep(500);
+    end;
+    Result := 'Rewind is still running. Close it and try the update again.';
+  end;
+end;

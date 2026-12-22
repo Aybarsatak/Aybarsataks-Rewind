@@ -1,79 +1,105 @@
-AYBARSATAK'S REWIND: lightweight instant-replay clipper for Windows
-====================================================================
+# Aybarsatak's Rewind
 
-Records your screen in the background and saves the last few minutes when you press a key,
-like Medal or ShadowPlay, but small: about 25 MB of RAM in the tray plus FFmpeg doing the
-recording on your graphics card.
+A small instant-replay clipper for Windows. It records your screen in the background and saves the
+last few minutes when you press a key, like Medal or ShadowPlay, but light: about 10 MB of RAM for
+Rewind itself in the tray, plus about 60 MB for FFmpeg, which records on your graphics card.
 
-Install (easiest)
-  1. Download Aybarsataks-Rewind-Setup-2.1.0.exe from the Releases page and run it.
-     Windows may say "Windows protected your PC" because the app isn't signed:
-     click "More info", then "Run anyway". No admin rights needed.
-  2. It adds Rewind to the Start menu and the desktop, and starts it with Windows
-     (both can be unticked during setup).
-  3. Rewind records in the background (red-dot icon in the tray). Press F8 to save a clip.
+**[Download the latest version](https://github.com/Aybarsatak/Aybarsataks-Rewind/releases/latest)**
 
-No-install version
-  Download the zip instead, unzip it anywhere and double-click Rewind.exe (keep ffmpeg.exe
-  next to it). It also starts with Windows unless you turn that off in Settings.
+![The clip library](assets/screenshots/library.png)
 
-Removing it
-  Settings > Remove from this PC > "Delete everything...", then confirm. That removes the
-  program, its shortcuts, settings, sign-ins and start-with-Windows. Your clips stay unless
-  you tick "Also move all my clips to the Recycle Bin". Uninstalling from Windows' own
-  Settings > Apps works too (it keeps your clips).
+![The editor](assets/screenshots/editor.png)
 
-Needs
-  - Windows 10 (version 2004 or newer) or Windows 11, 64-bit
-  - Microsoft Edge WebView2 (already part of Windows 11 and up-to-date Windows 10)
-  - Any graphics card: NVIDIA (NVENC), AMD (AMF) or Intel (Quick Sync) records on the GPU.
-    Without one of those, Rewind records on the CPU, which works but is much heavier.
+## Install
 
-Using it
-Save clip:  press F8 (changeable). You get the last 2 minutes by default, saved to Videos\Clips.
-            A short sound plays when the clip is saved.
-Tracks:     every clip has "PC audio" (everything), "Microphone", and one track per app that
-            made sound (Discord, Brave, the game...), whichever monitor or output device it uses.
-Library:    click the tray icon, or run Rewind.exe again. Clips are grouped by game (the
-            fullscreen app when you saved) and by your own categories (+ in the sidebar,
-            then drag clips onto one, or use the Category menu).
-Edit:       click a clip. Split (S), cut, trim edges, mute or turn up each audio track, fade
-            in/out, and add pictures, text and sounds on the timeline. Edits save
-            automatically and never change the original file.
-Share:      select clips and click Upload. Rewind renders your edits, uploads to Medal or
-            Streamable (sign in once in Settings) and copies the link. "Just export a file"
-            writes the edited clip to Videos\Clips\Exports instead.
-Quit:       right-click the tray icon, then "Quit Rewind".
+1. Download `Aybarsataks-Rewind-Setup-3.0.0.exe` from the Releases page and run it. Windows may say
+   "Windows protected your PC" because the app has no paid certificate: click **More info**, then
+   **Run anyway**. No admin rights needed.
+2. It adds Rewind to the Start menu and the desktop and starts it with Windows (you can untick the
+   desktop shortcut and starting with Windows).
+3. Press **F8** to save a clip. Click the tray icon to open the window.
 
-Settings (the gear button)
-  Clip length    15 s to 5 min, or Full session (everything since Rewind started, up to 1-8 h)
-  Frame rate     30 or 60 fps
-  Quality        Best / High / Balanced / Small
-  Monitor        which screen is recorded (sound comes from every app on every monitor)
-  Video encoder  Auto (tries your card's encoder first), or NVIDIA / AMD / Intel / CPU
-  Hotkey         click it, then press the key or combination
-  Clip sound     on/off, volume, or your own sound file
-  Upload         Medal or Streamable, automatic upload of new clips, copy link when done
-  Start Rewind with Windows (on by default, starts hidden in the tray)
-  Delete everything (two steps: the button, then "Yes, delete everything")
+No installer? Get the zip, unzip it anywhere and open `Rewind.exe` (keep `ffmpeg.exe` next to it).
 
-Notes
-- Rewind reserves its hotkey while running, so games won't see that key.
-- The replay buffer is kept on disk (constantly overwritten), not in RAM.
-- Settings and the clip library are in %LOCALAPPDATA%\Rewind.
-- Medal has no official upload API: Rewind uploads the way Medal's own app does, which can
-  break when Medal changes things. Use it at your own risk. Sign-in keys and the Streamable
-  password are kept in Windows Credential Manager ("Rewind/Medal", "Rewind/Streamable").
-- By default Windows lowers other apps' sound by 80% while a call app (Discord in a voice
-  channel, for example) uses the mic. Clips record what you hear, so they get quieter too.
-  To turn that off: Sound settings > More sound settings > Communications > "Do nothing".
+From 3.0.0 on, Rewind can update itself: it checks this page, shows you what's new, and installs
+only files signed with the developer's key. You can turn the check off in Settings.
 
-Building from source
-  Rust (stable, MSVC) and an FFmpeg build with ddagrab, NVENC/AMF/QSV and libx264
-  (e.g. the gyan.dev "full" build) next to the exe or on PATH:
-      cargo build --release
+## What it does
 
-License
-  Aybarsatak's Rewind is released under the MIT License (see LICENSE).
-  ffmpeg.exe in the release is the FFmpeg "full" build from www.gyan.dev, licensed under the
-  GPL v3 (see FFmpeg-LICENSE.txt and FFmpeg-SOURCE.txt). Rewind runs it as a separate program.
+**Recording**
+- 15 seconds to 5 minutes, or the whole session. 30 or 60 fps. 480p, 720p, 1080p or 1440p (never
+  bigger than your screen, so nothing is blown up).
+- One monitor, or two at once: one key press saves "Clip 1 - Monitor 1" and "Clip 1 - Monitor 2",
+  in step with each other.
+- Separate sound tracks: everything, your microphone, and one for each app.
+- HDR: Rewind sees when Windows HDR is on and converts the colors properly, so clips don't look
+  washed out. Or keep the full HDR picture (10-bit HEVC, HDR10).
+- The clip sound plays the moment you press the key.
+
+**Library**
+- Clips by game, day or your own categories, favorites, search, grid or list.
+- Screenshots with a button (or a hotkey, if you choose one), in their own folder.
+- Old clips can be packed into ZIP files after 3, 6 or 9 months without use, and restored with one
+  click. Off unless you turn it on.
+
+**Editor**
+- A full page with a timeline: several clips, videos, GIFs, pictures, text and sounds.
+- Cut, trim, reorder, change speed, fade, set the volume of every track, undo and redo.
+- Your original clips are never changed.
+
+**Sharing**
+- Medal, Streamable or YouTube, with real progress and a Cancel that stops the upload at once.
+- The link is copied for you when it's done.
+
+**Look**
+- Dark, light, midnight, or your own colors, saved as themes. Menu side, spacing, corners, clip
+  size and text size are up to you.
+
+## Needs
+
+- Windows 10 (version 2004 or newer) or Windows 11, 64-bit
+- Microsoft Edge WebView2 (already part of Windows 11 and up-to-date Windows 10)
+- Any graphics card. NVIDIA (NVENC), AMD (AMF) and Intel (Quick Sync) record on the GPU; without one
+  of those, the processor does it, which works but is much heavier.
+
+Tested on an NVIDIA RTX 3060. Not confirmed in real use yet: a live HDR screen, AMD and Intel cards,
+YouTube with a real Google account, and comments from Medal. Please
+[open an issue](https://github.com/Aybarsatak/Aybarsataks-Rewind/issues) if something looks wrong.
+
+## Good to know
+
+- **Medal** has no official way for other apps to upload or read comments. Rewind does it the way
+  Medal's own app does, with your own account. That can break when Medal changes something, and it's
+  at your own risk.
+- **YouTube** needs a free Google "client ID" of your own, because Google gives each one a daily
+  upload limit. Settings → Sharing and accounts explains the steps. Until Google has reviewed a
+  client ID, YouTube may keep its uploads private.
+- Sign-ins are kept in Windows Credential Manager, never in a file. Your Medal password isn't kept.
+- Feedback is delivered by email through [FormSubmit](https://formsubmit.co), an outside service.
+- Rewind reserves its hotkey while it runs, so games don't see that key.
+- The replay buffer is on disk and constantly overwritten, not in RAM.
+- Settings and the clip library are in `%LOCALAPPDATA%\Rewind`, clips in `Videos\Clips`.
+- By default Windows lowers other apps' sound while a call app uses the microphone, and clips record
+  what you hear. To stop that: Sound settings → More sound settings → Communications → Do nothing.
+
+## Remove it
+
+Settings → General → **Delete everything**, then confirm. That removes the program, its shortcuts,
+settings, sign-ins and start with Windows. Your clips stay unless you tick the box for them.
+Uninstalling from Windows' own Settings → Apps works too, and keeps your clips.
+
+## Build it yourself
+
+Rust (stable, MSVC), and an FFmpeg build with ddagrab, zscale, NVENC/AMF/QSV, libx264 and libx265
+(for example the gyan.dev "full" build) next to the exe or on PATH:
+
+```
+cargo build --release
+cargo test --release
+```
+
+## License
+
+Aybarsatak's Rewind is released under the MIT License (see `LICENSE`). The `ffmpeg.exe` in the
+release is the FFmpeg "full" build from www.gyan.dev, licensed under the GPL v3 (see
+`FFmpeg-LICENSE.txt` and `FFmpeg-SOURCE.txt`). Rewind runs it as a separate program.

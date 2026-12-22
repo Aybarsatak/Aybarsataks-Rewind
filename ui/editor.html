@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Editor</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/editor.css">
+</head>
+<body>
+<div id="ed">
+  <header class="top">
+    <button class="plain sq" id="back" title="Back to the library" aria-label="Back to the library"></button>
+    <input class="titlein" id="title" type="text" aria-label="Name" spellcheck="false" maxlength="120">
+    <span class="small muted" id="saved" role="status"></span><span class="grow"></span>
+    <button class="plain sq" id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"></button><button class="plain sq" id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"></button>
+    <button id="toLib"></button><span class="join"><button class="primary" id="share"></button><button class="primary" id="shareMore" aria-label="More ways to share"></button></span>
+  </header>
+  <aside id="bin">
+    <div class="tabs"><button data-tab="media">Media</button><button data-tab="clips">My clips</button></div>
+    <div class="acts"><button class="grow" id="import"></button><button class="grow" id="addText"></button></div>
+    <div id="binList"></div>
+  </aside>
+  <section id="mid">
+    <div id="stage">
+      <div id="frame">
+        <video class="deck" playsinline preload="auto"></video><img class="deck" alt=""><video class="deck" playsinline preload="auto"></video><img class="deck" alt="">
+        <div id="ovl"></div><div id="fade"></div><i class="guide v"></i><i class="guide h"></i>
+      </div>
+      <div class="busy" id="wait"><span id="waitTx">Opening</span><div class="bar wait"><i></i></div></div>
+      <div class="empty hidden" id="nothing"><h2>The timeline is empty</h2>Import videos, GIFs or pictures on the left, or add one of your clips. Double-click one, or drag it down to the timeline.</div>
+    </div>
+    <div id="transport">
+      <span class="mono"><b id="tNow">0:00.00</b> <span class="muted" id="tAll">0:00.00</span></span>
+      <span class="grow"></span>
+      <button class="plain sq" id="toStart" title="One frame back (Left arrow)" aria-label="One frame back"></button><button class="sq" id="play" title="Play or pause (Space)" aria-label="Play"></button><button class="plain sq" id="toEnd" title="One frame on (Right arrow)" aria-label="One frame on"></button>
+      <span class="grow"></span>
+      <select id="aspect" title="Picture shape" aria-label="Picture shape"><option value="auto">Original shape</option><option value="16:9">Wide 16:9</option><option value="9:16">Tall 9:16</option><option value="1:1">Square 1:1</option><option value="4:3">Classic 4:3</option></select>
+    </div>
+  </section>
+  <aside id="insp"></aside>
+  <div id="sizer" title="Drag to resize the timeline"></div>
+  <section id="tl">
+    <div id="tools">
+      <button class="sm plain" id="split" title="Split at the playhead (S)"></button><button class="sm plain" id="trimL" title="Remove everything before the playhead in this item (Q)">Trim start</button><button class="sm plain" id="trimR" title="Remove everything after the playhead in this item (W)">Trim end</button>
+      <button class="sm plain" id="dup" title="Duplicate (Ctrl+D)"></button><button class="sm plain" id="del" title="Delete (Del)"></button><span class="grow"></span>
+      <button class="sm plain" id="snap" title="Snap to edges and the playhead (N)"></button>
+      <button class="sm plain sq" id="zOut" title="Zoom out (-)" aria-label="Zoom out"></button><input type="range" id="zoom" min="0" max="100" value="0" aria-label="Timeline zoom"><button class="sm plain sq" id="zIn" title="Zoom in (+)" aria-label="Zoom in"></button>
+    </div>
+    <div id="heads"><div class="hd rul"></div></div>
+    <div id="lanes" tabindex="-1"><div id="inner"><canvas id="ruler"></canvas><div id="rows"></div><i id="snapline"></i><i id="insert"></i><div id="head"></div></div></div>
+  </section>
+</div>
+<script src="/theme.js"></script>
+<script src="/editor.js"></script>
+</body>
+</html>

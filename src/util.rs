@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::OnceLock;
 
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::HANDLE;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -53,11 +53,11 @@ pub fn cred_target(service: &str) -> String {
     format!("{}/{service}", app_id())
 }
 
-pub fn videos_dir() -> PathBuf {
+fn known_folder(id: &windows::core::GUID, fallback: &str) -> PathBuf {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     unsafe {
-        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None) {
+        if let Ok(p) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) {
             let s = p.to_string().unwrap_or_default();
             CoTaskMemFree(Some(p.0 as _));
             if !s.is_empty() {
@@ -65,7 +65,158 @@ pub fn videos_dir() -> PathBuf {
             }
         }
     }
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Videos")
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join(fallback)
+}
+
+pub fn videos_dir() -> PathBuf {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, "Videos")
+}
+
+pub fn pictures_dir() -> PathBuf {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures, "Pictures")
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn modified_ms(m: &std::fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Replace a file in one step, so a crash or power cut can't leave half of it.
+pub fn write_atomic(path: &Path, data: &[u8]) {
+    let tmp = path.with_extension("tmp");
+    let ok = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = ok {
+        log(&format!("couldn't save {}: {e}", path.display()));
+    }
+}
+
+/// A pipe with room for `size` bytes, so big video frames go through in few steps.
+pub fn big_pipe(size: usize) -> std::io::Result<(std::os::windows::io::OwnedHandle, std::fs::File)> {
+    use std::os::windows::io::FromRawHandle;
+    let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
+    unsafe {
+        windows::Win32::System::Pipes::CreatePipe(&mut r, &mut w, None, size as u32)?;
+        Ok((std::os::windows::io::OwnedHandle::from_raw_handle(r.0), std::fs::File::from_raw_handle(w.0)))
+    }
+}
+
+/// Is the app in front a fullscreen one (a game, most likely)?
+pub fn game_in_front() -> bool {
+    crate::apps::foreground_app().is_some()
+}
+
+/// Let background work (archiving) step aside for everything else on the PC.
+pub fn low_priority_thread() {
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
+/// Run a child process only when nothing else needs the CPU.
+pub fn lower_priority(child: &Child) {
+    use windows::Win32::System::Threading::{SetPriorityClass, IDLE_PRIORITY_CLASS};
+    unsafe {
+        let _ = SetPriorityClass(HANDLE(child.as_raw_handle() as _), IDLE_PRIORITY_CLASS);
+    }
+}
+
+/// "2026-07" for a time in milliseconds.
+pub fn year_month(ms: u64) -> String {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    let t = ms * 10_000 + 116_444_736_000_000_000;
+    let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    let mut st = SYSTEMTIME::default();
+    unsafe {
+        let _ = windows::Win32::System::Time::FileTimeToSystemTime(&ft, &mut st);
+    }
+    format!("{:04}-{:02}", st.wYear, st.wMonth)
+}
+
+/// Open a web page in the default browser.
+pub fn open_url(url: &str) -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:")) {
+        return false;
+    }
+    // Automatic tests note the address instead of opening a browser.
+    #[cfg(feature = "live-ui")]
+    if let Ok(f) = std::env::var("REWIND_OPENED") {
+        return std::fs::write(f, url).is_ok();
+    }
+    let (op, u) = (wide("open"), wide(url));
+    unsafe { ShellExecuteW(None, PCWSTR(op.as_ptr()), PCWSTR(u.as_ptr()), None, None, SW_SHOWNORMAL).0 as isize > 32 }
+}
+
+// ---------- problem log (kept small, shown in the feedback form's diagnostics) ----------
+
+/// Take the user's folder and name out of a text.
+pub fn scrub(s: &str) -> String {
+    let mut o = s.to_string();
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        for h in [home.clone(), home.replace('\\', "/")] {
+            o = o.replace(&h, "~");
+        }
+    }
+    o
+}
+
+pub fn log(text: &str) {
+    use std::io::Write;
+    eprintln!("{text}");
+    let p = data_dir().join("rewind.log");
+    if p.metadata().is_ok_and(|m| m.len() > 200_000) {
+        let _ = std::fs::rename(&p, p.with_extension("old.log"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{}  {}", local_stamp(), scrub(text));
+    }
+}
+
+pub fn recent_log(lines: usize) -> String {
+    let t = std::fs::read_to_string(data_dir().join("rewind.log")).unwrap_or_default();
+    let all: Vec<&str> = t.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+pub fn windows_version() -> String {
+    use windows::Win32::System::Registry::*;
+    let get = |name: &str| -> String {
+        let (k, n) = (wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), wide(name));
+        let mut buf = [0u16; 128];
+        let mut size = 256u32;
+        unsafe {
+            if RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)).is_err() {
+                return String::new();
+            }
+        }
+        String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)])
+    };
+    let build = get("CurrentBuildNumber");
+    let eleven = build.parse::<u32>().is_ok_and(|b| b >= 22000);
+    format!("Windows {} {} (build {build})", if eleven { "11" } else { "10" }, get("DisplayVersion"))
+}
+
+pub fn gpu_name() -> String {
+    use windows::Win32::Graphics::Dxgi::*;
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()
+            .and_then(|f| f.EnumAdapters1(0).ok())
+            .and_then(|a| a.GetDesc1().ok())
+            .map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
+            .unwrap_or_default()
+    }
 }
 
 pub fn local_stamp() -> String {
@@ -127,27 +278,6 @@ pub fn gpu_vendor() -> u32 {
             .map(|d| d.VendorId)
             .unwrap_or(0)
     }
-}
-
-/// Monitors in the order FFmpeg's screen grabber numbers them: (label, width, height).
-pub fn monitors() -> Vec<(String, i32, i32)> {
-    use windows::Win32::Graphics::Dxgi::*;
-    let mut out = Vec::new();
-    unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
-        let Ok(adapter) = factory.EnumAdapters1(0) else { return out };
-        let mut i = 0;
-        while let Ok(o) = adapter.EnumOutputs(i) {
-            if let Ok(d) = o.GetDesc() {
-                let r = d.DesktopCoordinates;
-                let (w, h) = (r.right - r.left, r.bottom - r.top);
-                let main = r.left == 0 && r.top == 0;
-                out.push((format!("Monitor {} ({w}×{h}{})", i + 1, if main { ", main" } else { "" }), w, h));
-            }
-            i += 1;
-        }
-    }
-    out
 }
 
 /// FFmpeg that reads its input from stdin.
@@ -220,15 +350,6 @@ pub fn set_autostart(on: bool) {
             let _ = RegDeleteValueW(hk, PCWSTR(name.as_ptr()));
         }
         let _ = RegCloseKey(hk);
-    }
-}
-
-/// Play a WAV file without blocking.
-pub fn play_wav(path: &Path) {
-    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
-    let w = wide(&path.to_string_lossy());
-    unsafe {
-        let _ = PlaySoundW(PCWSTR(w.as_ptr()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
     }
 }
 
@@ -349,14 +470,6 @@ pub fn reveal(folder: &Path, files: &[PathBuf]) {
     }
 }
 
-pub fn beep() {
-    use windows::Win32::System::Diagnostics::Debug::MessageBeep;
-    use windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK;
-    unsafe {
-        let _ = MessageBeep(MB_ICONASTERISK);
-    }
-}
-
 /// Returns false if another copy of Rewind is already running (and asks that copy
 /// to show its window).
 pub fn single_instance() -> bool {
@@ -420,6 +533,10 @@ fn on_signal(what: &str, f: impl Fn() + Send + 'static) {
     });
 }
 
+pub fn pct_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 pub fn pct_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -442,9 +559,4 @@ pub fn pct_decode(s: &str) -> String {
 /// A plain file name with no path parts, safe to join onto our folders.
 pub fn safe_name(s: &str) -> bool {
     !s.is_empty() && !s.contains(['/', '\\', ':']) && !s.contains("..")
-}
-
-#[allow(dead_code)]
-pub fn pwstr_to_string(p: PWSTR) -> String {
-    unsafe { p.to_string().unwrap_or_default() }
 }

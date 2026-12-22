@@ -1,9 +1,14 @@
 [package]
 name = "rewind"
-version = "2.1.0"
+version = "3.0.0"
 description = "Aybarsatak's Rewind: lightweight instant-replay clipper for Windows"
 license = "MIT"
 edition = "2021"
+build = "build.rs"
+
+[features]
+# For working on the pages: `REWIND_UI=<folder>` loads them from disk. Never in releases.
+live-ui = []
 
 [dependencies]
 anyhow = "1"
@@ -18,6 +23,10 @@ base64 = "0.22"
 crc32c = "0.6"
 rfd = "0.15"
 windows-core = "0.61"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+winresource = "0.1"
 
 [dependencies.windows]
 version = "0.61"
@@ -46,6 +55,15 @@ features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_Dwm",
+  "Win32_Devices_Display",
+  "Win32_Security_Cryptography",
+  "Win32_System_Pipes",
+  "Win32_System_Time",
+  "Win32_UI_HiDpi",
 ]
 
 [profile.release]
