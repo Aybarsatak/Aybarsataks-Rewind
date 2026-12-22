@@ -63,13 +63,24 @@ pub struct Meta {
     pub height: u32,
     pub fps: u32,
     pub codec: String,
+    /// An imported HDR video (from a phone, for example). Rewind itself never records HDR.
     pub hdr: bool,
-    /// HDR clips: how bright SDR white was on that screen (nits); 0 = unknown.
-    pub white: f32,
     /// Last time it was opened, shared or changed in Rewind.
     pub used: u64,
     pub imported: bool,
     pub archived: Option<Archived>,
+    /// Medal friends who are in it.
+    pub tagged: Vec<Friend>,
+}
+
+/// A friend on Medal.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Friend {
+    pub id: String,
+    pub name: String,
+    /// Address of their picture on Medal, or empty.
+    pub picture: String,
 }
 
 impl Meta {
@@ -90,8 +101,6 @@ pub struct NewClip<'a> {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub hdr: bool,
-    pub white: f32,
 }
 
 /// An editor project that isn't tied to one clip.
@@ -160,6 +169,23 @@ fn migrate_edit(clip: &str, e: &Value, duration: f64) -> Value {
     })
 }
 
+/// Does this edit leave the clip exactly as it was recorded?
+fn unedited(clip: &str, e: &Value, duration: f64) -> bool {
+    let empty = |k: &str| e[k].as_array().is_none_or(|a| a.is_empty());
+    let zero = |k: &str| e[k].as_f64().unwrap_or(0.0) == 0.0;
+    let one = |v: &Value| v.as_f64().unwrap_or(1.0) == 1.0;
+    let [it] = e["items"].as_array().map(|a| a.as_slice()).unwrap_or_default() else { return false };
+    it["kind"] == "clip" && it["name"] == clip && it["in"].as_f64().unwrap_or(0.0) < 0.04 && it["out"].as_f64().unwrap_or(0.0) > duration - 0.04
+        && one(&it["speed"]) && one(&it["volume"]) && it["muted"] != true
+        && empty("overlays") && empty("sounds") && empty("media") && zero("fadeIn") && zero("fadeOut")
+        && e["aspect"].as_str().unwrap_or("auto") == "auto" && e["volumes"].as_object().is_none_or(|v| v.values().all(one))
+}
+
+/// Is this the id of a track without a name ("a2")?
+fn numbered(id: &str) -> bool {
+    id.strip_prefix('a').is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 /// Point every use of a clip in a project at its new name.
 fn rename_in_edit(e: &mut Value, old: &str, new: &str) -> bool {
     let mut hit = false;
@@ -212,6 +238,13 @@ impl Library {
             Ok(d) if d.version >= 2 => d,
             _ => Db { clips: serde_json::from_str(&text).unwrap_or_default(), ..Default::default() },
         };
+        if db.version < 4 {
+            // Tracks that were only numbered get the name of their app from the file.
+            for m in db.clips.values_mut().filter(|m| !m.imported && m.tracks.iter().any(|t| numbered(&t.id))) {
+                m.tracks.clear();
+                m.codec.clear();
+            }
+        }
         if db.version < 3 {
             if !text.is_empty() {
                 let _ = std::fs::write(data.join("library.v2-backup.json"), &text);
@@ -221,8 +254,8 @@ impl Library {
                     m.edit = Some(migrate_edit(name, e, m.duration));
                 }
             }
-            db.version = 3;
         }
+        db.version = 4;
         let lib = Self { clips, ready, thumbs, cache, assets, exports, db_path, db: Mutex::new(db), thumbing: Mutex::new(()) };
         lib.drop_unused_assets();
         lib
@@ -271,9 +304,22 @@ impl Library {
                             // Clips from the first version: desktop + mic.
                             0 => TrackInfo { id: "pc".into(), label: "PC audio".into() },
                             1 if !imported => TrackInfo { id: "mic".into(), label: "Microphone".into() },
+                            // Then one per app. Its name is in the file, if Rewind 2.1 or newer made it.
+                            n if !imported => match p.audio_names.get(n).filter(|s| !s.is_empty()) {
+                                Some(app) => TrackInfo { id: format!("app:{}", app.to_lowercase()), label: app.clone() },
+                                None => TrackInfo { id: format!("app:{n}"), label: format!("App {}", n - 1) },
+                            },
                             n => TrackInfo { id: format!("a{n}"), label: format!("Track {}", n + 1) },
                         })
                         .collect();
+                    // An edit keeps the volumes it had under the old numbers.
+                    if let Some(v) = m.edit.as_mut().and_then(|e| e["volumes"].as_object_mut()) {
+                        for (n, t) in m.tracks.iter().enumerate() {
+                            if let Some(x) = v.remove(&format!("a{n}")) {
+                                v.insert(t.id.clone(), x);
+                            }
+                        }
+                    }
                 }
                 (m.width, m.height, m.hdr) = (p.width, p.height, p.hdr);
                 m.fps = p.fps.round() as u32;
@@ -326,9 +372,7 @@ impl Library {
                 width: c.width,
                 height: c.height,
                 fps: c.fps,
-                codec: if c.hdr { "hevc" } else { "h264" }.into(),
-                hdr: c.hdr,
-                white: c.white,
+                codec: "h264".into(),
                 used: now_ms(),
                 ..Default::default()
             };
@@ -358,8 +402,8 @@ impl Library {
     }
 
     fn make_thumb(&self, name: &str) {
-        let (hdr, white) = self.db.lock().unwrap().clips.get(name).map(|m| (m.hdr, m.white)).unwrap_or_default();
-        let map = if hdr { crate::render::tone_map(white) + "," } else { String::new() };
+        let hdr = self.db.lock().unwrap().clips.get(name).is_some_and(|m| m.hdr);
+        let map = if hdr { crate::render::TONE_MAP.to_string() + "," } else { String::new() };
         make_picture(&self.clips.join(name), &["-sseof", "-3"], &format!("scale=480:-2,{map}format=yuvj420p"), &self.thumb_path(name));
     }
 
@@ -380,8 +424,9 @@ impl Library {
         let row = |name: &str, ms: u64, size: u64, m: &Meta| {
             json!({
                 "name": name, "modified": ms, "size": size, "duration": m.duration, "sent": m.sent, "edited": m.edit.is_some(), "tracks": m.tracks.len(),
+                "audio": m.tracks, "volumes": m.edit.as_ref().map(|e| &e["volumes"]), "tagged": m.tagged,
                 "game": m.game, "categories": m.categories, "uploads": m.uploads, "favorite": m.favorite, "session": m.session, "monitor": m.monitor,
-                "width": m.width, "height": m.height, "fps": m.fps, "hdr": m.hdr, "archived": m.archived,
+                "width": m.width, "height": m.height, "fps": m.fps, "convert": !m.playable(), "archived": m.archived,
             })
         };
         let clips: Vec<Value> = files.into_iter().map(|(name, ms, size)| row(&name, ms, size, &self.meta(&name))).collect();
@@ -428,7 +473,7 @@ impl Library {
     // ----- opening clips in the editor -----
 
     /// Split the clip's audio tracks into small side files so the editor can mix them
-    /// live, and make a preview copy if the player can't show the video itself (HDR).
+    /// live, and make a preview copy if the player can't show the video itself.
     pub fn prepare(&self, name: &str, progress: &dyn Fn(f64)) -> Result<Value> {
         let src = self.clip_path(name)?;
         let meta = self.meta(name);
@@ -455,7 +500,7 @@ impl Library {
         if !meta.playable() {
             let f = format!("{name}.preview.mp4");
             if !self.cache.join(&f).exists() {
-                crate::render::convert(&src, &self.cache.join(&f), meta.hdr.then_some(meta.white), false, meta.duration, progress)?;
+                crate::render::convert(&src, &self.cache.join(&f), meta.hdr, false, meta.duration, progress)?;
             }
             video = format!("cache/{f}");
         }
@@ -470,6 +515,33 @@ impl Library {
         self.update(name, |m| {
             m.edit = edit;
             m.used = now_ms();
+        });
+        Ok(())
+    }
+
+    /// Set how loud each track of a clip is, without opening the editor. Everything else
+    /// in its edit stays; a clip that's back to how it was recorded has no edit.
+    pub fn set_volumes(&self, name: &str, volumes: Value) -> Result<()> {
+        self.clip_path(name)?;
+        let volumes: serde_json::Map<String, Value> = volumes.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), json!(v.as_f64()?.clamp(0.0, 2.0))))).collect();
+        let duration = self.meta(name).duration;
+        self.update(name, |m| {
+            let mut e = m.edit.take().unwrap_or_else(|| migrate_edit(name, &json!({}), duration));
+            e["volumes"] = json!(volumes);
+            m.edit = Some(e).filter(|e| !unedited(name, e, duration));
+            m.used = now_ms();
+        });
+        Ok(())
+    }
+
+    /// Note that a friend is in some clips, or isn't.
+    pub fn set_tagged(&self, name: &str, friend: &Friend, on: bool) -> Result<()> {
+        self.clip_path(name)?;
+        self.update(name, |m| {
+            m.tagged.retain(|f| f.id != friend.id);
+            if on {
+                m.tagged.push(friend.clone());
+            }
         });
         Ok(())
     }
@@ -602,7 +674,7 @@ impl Library {
         let r = if ext == "mp4" {
             std::fs::copy(src, &part).map(|_| ()).context("could not copy the file")
         } else {
-            crate::render::convert(src, &part, None, matches!(p.codec.as_str(), "h264" | "hevc" | "av1" | "vp9"), p.duration, progress)
+            crate::render::convert(src, &part, false, matches!(p.codec.as_str(), "h264" | "hevc" | "av1" | "vp9"), p.duration, progress)
         };
         if let Err(e) = r.and_then(|_| Ok(std::fs::rename(&part, self.clips.join(&name))?)) {
             let _ = std::fs::remove_file(&part);
@@ -736,7 +808,7 @@ impl Library {
         let fits = matches!(e, "mp4" | "m4v" | "mov" | "webm") && !p.hdr && p.eight_bit && matches!(p.codec.as_str(), "h264" | "vp8" | "vp9" | "av1");
         if kind == "video" && !fits {
             id = format!("{key}.mp4");
-            crate::render::convert(src, &self.assets.join(&id), p.hdr.then_some(0.0), p.codec == "h264" && p.eight_bit, p.duration, progress)?;
+            crate::render::convert(src, &self.assets.join(&id), p.hdr, p.codec == "h264" && p.eight_bit, p.duration, progress)?;
         } else {
             let to = self.assets.join(&id);
             // A link to the same data when possible, so big videos don't take double the space.
@@ -816,6 +888,10 @@ pub struct Probe {
     /// An HD video that doesn't say which color formula it uses. Players then assume BT.709.
     pub unlabelled_hd: bool,
     pub audio_streams: usize,
+    /// The name each sound track has in the file, if any.
+    pub audio_names: Vec<String>,
+    /// Which of them have a single channel, like the microphone.
+    pub mono: Vec<bool>,
 }
 
 /// Read basic facts from FFmpeg's banner.
@@ -833,9 +909,21 @@ fn parse_probe(s: &str) -> Probe {
             p.duration = v[0] * 3600.0 + v[1] * 60.0 + v[2];
         }
     }
-    for line in s.lines().filter(|l| l.contains("Stream #")) {
-        if line.contains("Audio:") {
+    let mut in_audio = false;
+    for line in s.lines() {
+        if !line.contains("Stream #") {
+            if let (true, Some((k, v))) = (in_audio, line.split_once(':')) {
+                if k.trim() == "handler_name" && !v.contains("Handle") {
+                    p.audio_names[p.audio_streams - 1] = v.trim().to_string();
+                }
+            }
+            continue;
+        }
+        in_audio = line.contains("Audio:");
+        if in_audio {
             p.audio_streams += 1;
+            p.audio_names.push(String::new());
+            p.mono.push(line.contains(" mono"));
         }
         let Some((_, v)) = line.split_once("Video: ") else { continue };
         if p.width > 0 {
@@ -918,10 +1006,36 @@ mod tests {
 
     #[test]
     fn probe_text() {
-        let p = parse_probe("  Duration: 00:01:02.50, start: 0.0\n  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 2560x1440 [SAR 1:1 DAR 16:9], 21000 kb/s, 59.94 fps, 60 tbr\n  Stream #0:1: Audio: aac");
-        assert_eq!((p.duration, p.width, p.height, p.hdr, p.eight_bit, p.audio_streams), (62.5, 2560, 1440, true, false, 1));
+        let p = parse_probe("  Duration: 00:01:02.50, start: 0.0\n  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 2560x1440 [SAR 1:1 DAR 16:9], 21000 kb/s, 59.94 fps, 60 tbr\n  Stream #0:1: Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 192 kb/s\n  Stream #0:2: Audio: aac (LC), 48000 Hz, mono, fltp");
+        assert_eq!(p.mono, [false, true]);
+        assert_eq!((p.duration, p.width, p.height, p.hdr, p.eight_bit, p.audio_streams), (62.5, 2560, 1440, true, false, 2));
         assert_eq!((p.codec.as_str(), p.fps), ("hevc", 59.94));
         let hd = |x: &str| parse_probe(&format!("  Stream #0:0: Video: h264 (High) (avc1 / 0x31637661), yuv420p{x}, 1920x1080, 60 fps")).unlabelled_hd;
         assert_eq!((hd(""), hd("(progressive)"), hd("(tv, bt709, progressive)"), hd("(tv, bt470bg/bt709/iec61966-2-1)")), (true, true, false, false));
+    }
+
+    #[test]
+    fn volumes_without_the_editor() {
+        let (lib, d) = temp("volumes");
+        std::fs::write(lib.clips.join("a.mp4"), "x").unwrap();
+        lib.update("a.mp4", |m| (m.duration, m.codec) = (10.0, "h264".into()));
+        lib.set_volumes("a.mp4", json!({ "mic": 0.5, "pc": 9.0 })).unwrap();
+        let e = lib.meta("a.mp4").edit.unwrap();
+        assert_eq!((&e["volumes"], &e["items"][0]["out"]), (&json!({ "mic": 0.5, "pc": 2.0 }), &json!(10.0)));
+        // Back to normal: no edit left. A real edit stays, with only its volumes changed.
+        lib.set_volumes("a.mp4", json!({ "mic": 1, "pc": 1 })).unwrap();
+        assert!(lib.meta("a.mp4").edit.is_none());
+        let mut cut = e.clone();
+        cut["items"][0]["out"] = json!(4.0);
+        lib.save_edit("a.mp4", Some(cut)).unwrap();
+        lib.set_volumes("a.mp4", json!({ "mic": 1 })).unwrap();
+        assert_eq!(lib.meta("a.mp4").edit.unwrap()["items"][0]["out"], json!(4.0));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn track_names_from_the_file() {
+        let p = parse_probe("  Stream #0:0[0x1](und): Video: h264 (High), yuv420p(tv, bt709), 1280x720, 60 fps\n    Metadata:\n      handler_name    : VideoHandler\n  Stream #0:1: Audio: aac\n    Metadata:\n      handler_name    : PC audio\n  Stream #0:2: Audio: aac\n    Metadata:\n      handler_name    : SoundHandler\n  Stream #0:3: Audio: aac\n    Metadata:\n      handler_name    : Roblox Game Client\n");
+        assert_eq!(p.audio_names, ["PC audio", "", "Roblox Game Client"]);
     }
 }

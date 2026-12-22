@@ -21,9 +21,6 @@ pub struct Config {
     /// Record `monitor2` as well, at the same time.
     pub dual: bool,
     pub monitor2: u32,
-    /// What to do when the monitor is in HDR mode: "sdr" (convert, plays everywhere)
-    /// or "hdr" (keep it, as 10-bit HEVC).
-    pub hdr: String,
     /// Constant-quality value (lower = better picture, bigger files).
     pub quality: u32,
     /// Video encoder: "auto", "nvidia", "amd", "intel" or "cpu".
@@ -38,6 +35,8 @@ pub struct Config {
     pub sound_volume: u32,
     /// Custom clip sound (converted copy in Rewind's data folder). False = built-in.
     pub custom_sound: bool,
+    /// Rewind's own small pop-up for a saved clip or screenshot.
+    pub popup: bool,
 
     // ----- screenshots -----
     /// Empty = no shortcut (the default: only the button takes screenshots).
@@ -73,9 +72,9 @@ pub struct Config {
 
     // ----- app -----
     pub start_with_windows: bool,
-    /// Windows notifications for saved clips, screenshots, uploads and updates.
+    /// Windows notifications for uploads.
     pub notifications: bool,
-    /// Look for a new version on GitHub once a day.
+    /// Look for a new version on GitHub now and then, and say so when there is one.
     pub auto_update: bool,
     /// Where feedback goes. Empty = the address built into this version.
     pub feedback_email: String,
@@ -93,7 +92,6 @@ impl Default for Config {
             monitor: 0,
             dual: false,
             monitor2: 1,
-            hdr: "sdr".into(),
             quality: 21,
             encoder: "auto".into(),
             hotkey: "F8".into(),
@@ -114,6 +112,7 @@ impl Default for Config {
             beep: true,
             sound_volume: 80,
             custom_sound: false,
+            popup: true,
             shot_hotkey: String::new(),
             shot_monitor: 0,
             shots_dir: String::new(),
@@ -148,7 +147,7 @@ impl Config {
     /// Settings that require restarting the recorder when changed.
     pub fn recording_key(&self) -> Value {
         serde_json::json!([
-            self.clip_seconds, self.session_hours, self.fps, self.resolution, self.cameras(), self.hdr, self.quality, self.encoder, self.ignore_apps
+            self.clip_seconds, self.session_hours, self.fps, self.resolution, self.cameras(), self.quality, self.encoder, self.ignore_apps
         ])
     }
 
@@ -174,7 +173,6 @@ impl Config {
         }
         self.quality = self.quality.clamp(15, 35);
         one_of(&mut self.encoder, &crate::encoder::CHOICES);
-        one_of(&mut self.hdr, &["sdr", "hdr"]);
         one_of(&mut self.upload_target, &["medal", "streamable", "youtube", "none"]);
         one_of(&mut self.youtube_privacy, &["unlisted", "private", "public"]);
         self.sound_volume = self.sound_volume.min(100);

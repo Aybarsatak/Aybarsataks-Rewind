@@ -21,32 +21,25 @@ use Encoder::*;
 /// Where the frames come from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Feed {
-    /// FFmpeg's own zero-copy grabber, for a plain SDR monitor (its output number).
+    /// FFmpeg's own zero-copy grabber, for a plain monitor (its output number).
     Desktop(u32),
     /// Rewind's grabber (see grab.rs), as raw frames through a pipe.
-    Raw { w: u32, h: u32, hdr: bool },
+    Raw { w: u32, h: u32 },
 }
 
 impl Feed {
     fn kind(&self) -> usize {
         match self {
             Feed::Desktop(_) => 0,
-            Feed::Raw { hdr: false, .. } => 1,
-            Feed::Raw { hdr: true, .. } => 2,
+            Feed::Raw { .. } => 1,
         }
     }
 }
 
 pub const CHOICES: [&str; 5] = ["auto", "nvidia", "amd", "intel", "cpu"];
 
-/// Say exactly which colors a picture has, so players show them right.
-fn color_tags(hdr: bool) -> [&'static str; 8] {
-    if hdr {
-        ["-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084"]
-    } else {
-        ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-    }
-}
+/// Says exactly which colors a picture has, so players show them right.
+use crate::render::SDR_TAGS as COLORS;
 
 impl Encoder {
     pub fn id(self) -> &'static str {
@@ -87,13 +80,12 @@ impl Encoder {
                     v.extend(["-vf".into(), f.into()]);
                 }
             }
-            Feed::Raw { w, h, hdr } => {
-                let fmt = if *hdr { "p010le" } else { "nv12" };
+            Feed::Raw { w, h } => {
                 v.extend(["-threads", "1", "-probesize", "32", "-analyzeduration", "0"].map(String::from));
                 // Without these, FFmpeg "converts" every frame from unknown colors to the
                 // same ones, which costs a whole processor core.
-                v.extend(color_tags(*hdr).map(String::from));
-                v.extend(["-f", "rawvideo", "-pixel_format", fmt].map(String::from));
+                v.extend(COLORS.iter().map(|s| s.to_string()));
+                v.extend(["-f", "rawvideo", "-pixel_format", "nv12"].map(String::from));
                 v.extend(["-video_size".into(), format!("{w}x{h}"), "-framerate".into(), fps.to_string()]);
                 v.extend(["-i", "pipe:0", "-fps_mode", "passthrough"].map(String::from));
             }
@@ -103,25 +95,21 @@ impl Encoder {
 
     /// Encoder options for recording. `q` is the quality setting (15 best ... 35 smallest).
     pub fn capture_args(self, feed: &Feed, q: u32, fps: u32) -> Vec<String> {
-        let hdr = matches!(feed, Feed::Raw { hdr: true, .. });
         let qs = q.to_string();
         let qp = (q + 2).min(51).to_string();
-        let mut a: Vec<&str> = match (self, hdr) {
-            (Nvidia, _) => vec![
-                "-c:v", if hdr { "hevc_nvenc" } else { "h264_nvenc" }, "-preset", "p4", "-tune", "hq", "-profile:v", if hdr { "main10" } else { "high" },
-                "-rc", "vbr", "-cq", &qs, "-b:v", "0", "-maxrate", "40M", "-bufsize", "80M", if hdr { "-spatial_aq" } else { "-spatial-aq" }, "1", "-forced-idr", "1",
+        let mut a: Vec<&str> = match self {
+            Nvidia => vec![
+                "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-profile:v", "high",
+                "-rc", "vbr", "-cq", &qs, "-b:v", "0", "-maxrate", "40M", "-bufsize", "80M", "-spatial-aq", "1", "-forced-idr", "1",
             ],
-            (Amd, false) => vec![
+            Amd => vec![
                 "-c:v", "h264_amf", "-usage", "transcoding", "-quality", "balanced", "-profile:v", "high", "-rc", "cqp", "-qp_i", &qs, "-qp_p", &qp,
             ],
-            (Amd, true) => vec!["-c:v", "hevc_amf", "-usage", "transcoding", "-quality", "balanced", "-profile:v", "main10", "-rc", "cqp", "-qp_i", &qs, "-qp_p", &qp],
-            (Intel, false) => vec!["-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "high", "-q:v", &qs],
-            (Intel, true) => vec!["-c:v", "hevc_qsv", "-preset", "veryfast", "-profile:v", "main10", "-q:v", &qs],
-            (Cpu, false) => vec!["-c:v", "libx264", "-preset", "superfast", "-profile:v", "high", "-crf", &qs, "-pix_fmt", "yuv420p"],
-            (Cpu, true) => vec!["-c:v", "libx265", "-preset", "ultrafast", "-crf", &qs, "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"],
+            Intel => vec!["-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "high", "-q:v", &qs],
+            Cpu => vec!["-c:v", "libx264", "-preset", "superfast", "-profile:v", "high", "-crf", &qs, "-pix_fmt", "yuv420p"],
         };
         if let Feed::Raw { .. } = feed {
-            a.extend(color_tags(hdr));
+            a.extend(COLORS);
         }
         let g = fps.to_string();
         let mut v: Vec<String> = a.into_iter().map(String::from).collect();
@@ -192,7 +180,7 @@ impl Encoder {
 }
 
 /// What "auto" found for each kind of feed, once it found something.
-static FOUND: Mutex<[Option<Encoder>; 3]> = Mutex::new([None; 3]);
+static FOUND: Mutex<[Option<Encoder>; 2]> = Mutex::new([None; 2]);
 /// Only one detection at a time.
 static DETECTING: Mutex<()> = Mutex::new(());
 
@@ -219,7 +207,7 @@ pub fn resolve(choice: &str, feed: &Feed) -> Encoder {
 
 /// The encoder for exports and conversions.
 pub fn for_export(choice: &str) -> Encoder {
-    resolve(choice, &Feed::Raw { w: 1280, h: 720, hdr: false })
+    resolve(choice, &Feed::Raw { w: 1280, h: 720 })
 }
 
 /// The graphics card's brand first, then the other GPU encoders, then the CPU.
@@ -246,8 +234,8 @@ fn works(e: Encoder, feed: &Feed) -> bool {
         Feed::Desktop(_) => {
             c.args(e.input_args(feed, 30));
         }
-        Feed::Raw { w, h, hdr } => {
-            c.args(["-f", "lavfi", "-i"]).arg(format!("color=black:s={w}x{h}:r=30,format={}", if *hdr { "p010le" } else { "nv12" }));
+        Feed::Raw { w, h } => {
+            c.args(["-f", "lavfi", "-i"]).arg(format!("color=black:s={w}x{h}:r=30,format=nv12"));
         }
     }
     c.args(e.capture_args(feed, 23, 30)).args(["-frames:v", "5", "-f", "null", "-"]);

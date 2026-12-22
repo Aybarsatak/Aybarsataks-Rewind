@@ -8,11 +8,13 @@ Rewind itself in the tray, plus about 60 MB for FFmpeg, which records on your gr
 
 ![The clip library](assets/screenshots/library.png)
 
+![A clip with its sound sliders and tagged friends](assets/screenshots/clip.png)
+
 ![The editor](assets/screenshots/editor.png)
 
 ## Install
 
-1. Download `Aybarsataks-Rewind-Setup-3.0.1.exe` from the Releases page and run it. Windows may say
+1. Download `Aybarsataks-Rewind-Setup-3.1.0.exe` from the Releases page and run it. Windows may say
    "Windows protected your PC" because the app has no paid certificate: click **More info**, then
    **Run anyway**. No admin rights needed.
 2. It adds Rewind to the Start menu and the desktop and starts it with Windows (you can untick the
@@ -21,8 +23,9 @@ Rewind itself in the tray, plus about 60 MB for FFmpeg, which records on your gr
 
 No installer? Get the zip, unzip it anywhere and open `Rewind.exe` (keep `ffmpeg.exe` next to it).
 
-From 3.0.0 on, Rewind can update itself: it checks this page, shows you what's new, and installs
-only files signed with the developer's key. You can turn the check off in Settings.
+Rewind tells you with a pop-up when a new version is out. Installing stays your choice: open
+Settings → Updates and click the button. Only files signed with the developer's key are installed. You
+can turn the check off.
 
 ## What it does
 
@@ -32,12 +35,13 @@ only files signed with the developer's key. You can turn the check off in Settin
 - One monitor, or two at once: one key press saves "Clip 1 - Monitor 1" and "Clip 1 - Monitor 2",
   in step with each other.
 - Separate sound tracks: everything, your microphone, and one for each app.
-- HDR: Rewind sees when Windows HDR is on and converts the colors properly, so clips don't look
-  washed out. Or keep the full HDR picture (10-bit HEVC, HDR10).
-- The clip sound plays the moment you press the key.
+- The clip sound plays the moment you press the key, and a small pop-up says what was saved:
+  "Rewind clipped your last 5 minutes". It never ends up in your clips, and you can turn it off.
 
 **Library**
 - Clips by game, day or your own categories, favorites, search, grid or list.
+- Open a clip to change how loud each sound is (microphone, game, Discord...) while you watch it. No
+  editor needed, and uploads use what you set.
 - Screenshots with a button (or a hotkey, if you choose one), in their own folder.
 - Old clips can be packed into ZIP files after 3, 6 or 9 months without use, and restored with one
   click. Off unless you turn it on.
@@ -50,6 +54,8 @@ only files signed with the developer's key. You can turn the check off in Settin
 **Sharing**
 - Medal, Streamable or YouTube, with real progress and a Cancel that stops the upload at once.
 - The link is copied for you when it's done.
+- Your Medal friends, with who's online and what they play. Tag them in a clip and they're tagged on
+  Medal too.
 
 **Look**
 - Dark, light, midnight, or your own colors, saved as themes. Menu side, spacing, corners, clip
@@ -62,15 +68,15 @@ only files signed with the developer's key. You can turn the check off in Settin
 - Any graphics card. NVIDIA (NVENC), AMD (AMF) and Intel (Quick Sync) record on the GPU; without one
   of those, the processor does it, which works but is much heavier.
 
-Tested on an NVIDIA RTX 3060. Not confirmed in real use yet: a live HDR screen, AMD and Intel cards,
-YouTube with a real Google account, and comments from Medal. Please
+Tested on an NVIDIA RTX 3060. Not confirmed in real use yet: AMD and Intel cards,
+YouTube with a real Google account, and comments, friends and tags with a real Medal account. Please
 [open an issue](https://github.com/Aybarsatak/Aybarsataks-Rewind/issues) if something looks wrong.
 
 ## Good to know
 
-- **Medal** has no official way for other apps to upload or read comments. Rewind does it the way
-  Medal's own app does, with your own account. That can break when Medal changes something, and it's
-  at your own risk.
+- **Medal** has no official way for other apps to upload, read comments or show friends. Rewind does
+  it the way Medal's own app does, with your own account. That can break when Medal changes something,
+  and it's at your own risk.
 - **YouTube** needs a free Google "client ID" of your own, because Google gives each one a daily
   upload limit. Settings → Sharing and accounts explains the steps. Until Google has reviewed a
   client ID, YouTube may keep its uploads private.
@@ -78,6 +84,9 @@ YouTube with a real Google account, and comments from Medal. Please
 - The Feedback form sends an email through [FormSubmit](https://formsubmit.co), an outside service, or
   opens a GitHub issue, whichever you pick.
 - Rewind reserves its hotkey while it runs, so games don't see that key.
+- If you use HDR in Windows, turn it off while recording. Rewind records normal (SDR) colors, so clips of
+  an HDR screen can look too bright.
+- The pop-up can't show on top of games in exclusive full screen. Borderless full screen works.
 - The replay buffer is on disk and constantly overwritten, not in RAM.
 - Settings and the clip library are in `%LOCALAPPDATA%\Rewind`, clips in `Videos\Clips`.
 - By default Windows lowers other apps' sound while a call app uses the microphone, and clips record

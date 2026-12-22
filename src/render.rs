@@ -138,15 +138,15 @@ pub struct Sound {
 /// Says "these are ordinary SDR colors" in the file, so every player agrees.
 pub const SDR_TAGS: &[&str] = &["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
-/// HDR -> SDR for recorded HDR clips, matching what the screen grabber does live:
-/// `white` nits (SDR white on that screen) becomes white, brighter parts roll off.
-pub fn tone_map(white: f32) -> String {
-    let w = if white >= 80.0 { white } else { 203.0 };
-    format!(
-        "zscale=transfer=linear:npl={w:.0},format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius:param=0.85:desat=0:peak={:.2},zscale=transfer=iec61966-2-1:matrix=bt709:range=tv:dither=ordered,format=yuv420p",
-        (1000.0 / w).max(1.2)
-    )
+/// Makes a sound track stereo. Left alone, FFmpeg makes a mono one (the microphone) 3 dB quieter
+/// on the way, so it would sound different from the preview.
+fn stereo(info: &Probe, track: usize) -> &'static str {
+    if info.mono.get(track) == Some(&true) { "pan=stereo|c0=c0|c1=c0" } else { "aformat=channel_layouts=stereo" }
 }
+
+/// HDR -> normal colors, for HDR videos people import: white stays white, brighter parts
+/// roll off.
+pub const TONE_MAP: &str = "zscale=transfer=linear:npl=203,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius:param=0.85:desat=0:peak=4.93,zscale=transfer=iec61966-2-1:matrix=bt709:range=tv:dither=ordered,format=yuv420p";
 
 fn atempo(speed: f64) -> String {
     let mut s = speed;
@@ -288,7 +288,7 @@ pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: 
         if !simple {
             let mut v = Vec::new();
             if m.info.hdr {
-                v.push(tone_map(m.meta.as_ref().map(|m| m.white).unwrap_or(0.0)));
+                v.push(TONE_MAP.to_string());
             }
             v.push(format!("setpts=(PTS-STARTPTS)/{:.4}", it.speed()));
             let from = from_colors(&m.info);
@@ -311,7 +311,7 @@ pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: 
         let mix: Vec<_> = mix.into_iter().filter(|(_, v)| *v > 0.0).collect();
         let mut join = String::new();
         for (k, (t, v)) in mix.iter().enumerate() {
-            f.push(format!("[{inputs}:a:{t}]volume={:.3},aresample=48000,aformat=channel_layouts=stereo[c{i}t{k}]", v * vol));
+            f.push(format!("[{inputs}:a:{t}]volume={:.3},aresample=48000,{}[c{i}t{k}]", v * vol, stereo(&m.info, *t)));
             join += &format!("[c{i}t{k}]");
         }
         match mix.len() {
@@ -363,7 +363,8 @@ pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: 
         let vol = if o.muted { 0.0 } else { o.volume.unwrap_or(1.0) };
         if is_video && vol > 0.0 && info.audio_streams > 0 {
             f.push(format!(
-                "[{inputs}:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={vol:.3},adelay=delays={:.0}:all=1[oa{i}]",
+                "[{inputs}:a:0]asetpts=PTS-STARTPTS,aresample=48000,{},volume={vol:.3},adelay=delays={:.0}:all=1[oa{i}]",
+                stereo(&info, 0),
                 start * 1000.0
             ));
             extra.push(format!("[oa{i}]"));
@@ -396,9 +397,10 @@ pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: 
     // Added sounds, mixed over it.
     for (i, s) in p.sounds.iter().enumerate().filter(|(_, s)| !s.muted && s.duration > 0.0 && s.at < total) {
         let Some(path) = asset(lib, &s.asset) else { continue };
+        let wide = stereo(&probe(&path), 0);
         c.arg("-i").arg(path);
         let mut chain = format!(
-            "[{inputs}:a:0]atrim=start={:.3}:duration={:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={:.3}",
+            "[{inputs}:a:0]atrim=start={:.3}:duration={:.3},asetpts=PTS-STARTPTS,aresample=48000,{wide},volume={:.3}",
             s.offset.max(0.0),
             s.duration,
             s.volume.unwrap_or(1.0)
@@ -480,17 +482,17 @@ fn run(mut c: Command, total: f64, cancel: Option<&Cancel>, progress: &dyn Fn(f6
     Ok(())
 }
 
-/// Turn any video into an MP4 the editor's player can show. `hdr`: also convert HDR to
-/// SDR, with that screen's SDR white level. `copy`: keep the video data as it is.
-pub fn convert(src: &Path, out: &Path, hdr: Option<f32>, copy: bool, duration: f64, progress: &dyn Fn(f64)) -> Result<()> {
+/// Turn any video into an MP4 the editor's player can show. `hdr`: its colors are
+/// HDR and need converting. `copy`: keep the video data as it is.
+pub fn convert(src: &Path, out: &Path, hdr: bool, copy: bool, duration: f64, progress: &dyn Fn(f64)) -> Result<()> {
     let mut c = util::ffmpeg();
     c.args(["-loglevel", "error", "-y", "-progress", "pipe:1", "-nostats", "-stats_period", "0.25", "-i"]).arg(src);
     c.args(["-map", "0:v:0", "-map", "0:a?", "-sn", "-dn"]);
-    if copy && hdr.is_none() {
+    if copy && !hdr {
         c.args(["-c:v", "copy"]);
     } else {
         let enc = crate::encoder::for_export("auto");
-        let map = hdr.map(|w| tone_map(w) + ",").unwrap_or_default();
+        let map = if hdr { TONE_MAP.to_string() + "," } else { String::new() };
         let from = from_colors(&probe(src));
         c.args(["-vf", &format!("{map}scale=trunc(iw/2)*2:trunc(ih/2)*2{from}:out_color_matrix=bt709:out_range=tv,format={}", enc.export_pix_fmt())]);
         c.args(enc.export_args(None)).args(["-g", "30"]).args(SDR_TAGS);

@@ -1,16 +1,10 @@
 //! Rewind's own screen grabber (Direct3D 11 + Desktop Duplication).
 //!
-//! FFmpeg's grabber is the cheapest way to record a plain SDR monitor at its own
-//! size, and Rewind still uses it for that. This one covers everything else:
-//! - monitors in HDR mode. Asking Windows for an 8-bit copy of an HDR desktop clips
-//!   everything above 80 nits, and SDR apps are drawn at 200+ nits, so clips looked
-//!   overexposed and washed out. Here the real floating-point image is read and
-//!   converted with the monitor's own white level (see grab.hlsl).
-//! - rotated monitors, other sizes (480p...1440p), and monitors on a second graphics card
-//! - screenshots
+//! FFmpeg's grabber is the cheapest way to record a monitor at its own size, and Rewind
+//! still uses it for that. This one covers everything else: rotated monitors, other sizes
+//! (480p...1440p), two monitors at once, monitors on a second graphics card, and screenshots.
 //!
-//! Frames leave as raw NV12 (or P010 for HDR video) on a steady clock, so the time of
-//! every frame is known exactly.
+//! Frames leave as raw NV12 on a steady clock, so the time of every frame is known exactly.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::VecDeque;
@@ -34,10 +28,8 @@ const SHADERS: &str = include_str!("grab.hlsl");
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Out {
-    /// SDR video: 8-bit BT.709.
+    /// Video: 8-bit BT.709.
     Nv12,
-    /// HDR video: 10-bit BT.2020 PQ.
-    P010,
     /// Screenshots.
     Bgra,
 }
@@ -48,7 +40,6 @@ struct Params {
     uvm: [f32; 4],
     uvo: [f32; 4],
     taps: [f32; 4],
-    mode: [f32; 4],
 }
 
 struct Target {
@@ -100,8 +91,6 @@ pub struct Grabber {
     retry_at: Option<Instant>,
     /// A real picture of the desktop has arrived.
     presented: bool,
-    /// Newer brightness numbers for this monitor (the user moved the slider).
-    pub live: Arc<Mutex<Option<Display>>>,
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
@@ -158,13 +147,12 @@ fn is_lost(e: &windows::core::Error) -> bool {
 type Surfaces = (Target, Option<Target>, Option<Target>, Vec<Vec<ID3D11Texture2D>>);
 
 fn surfaces(dev: &ID3D11Device, out: Out, w: u32, h: u32) -> Result<Surfaces> {
-    // More than 8 bits between the two steps, so HDR gradients don't band.
+    // More than 8 bits between the two steps, so shrunk pictures don't band.
     let rgb_format = if out == Out::Bgra { DXGI_FORMAT_B8G8R8A8_UNORM } else { DXGI_FORMAT_R10G10B10A2_UNORM };
     let rgb = make_target(dev, w, h, rgb_format)?;
     let (y, uv) = match out {
         Out::Bgra => (None, None),
         Out::Nv12 => (Some(make_target(dev, w, h, DXGI_FORMAT_R8_UNORM)?), Some(make_target(dev, w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM)?)),
-        Out::P010 => (Some(make_target(dev, w, h, DXGI_FORMAT_R16_UNORM)?), Some(make_target(dev, w / 2, h / 2, DXGI_FORMAT_R16G16_UNORM)?)),
     };
     let mut staging = Vec::new();
     for _ in 0..if out == Out::Bgra { 1 } else { 2 } {
@@ -320,7 +308,6 @@ impl Grabber {
                 next_slot: 0,
                 retry_at: None,
                 presented: false,
-                live: Arc::default(),
             })
         }
     }
@@ -340,10 +327,7 @@ impl Grabber {
                 }
                 i += 1;
             };
-            // The floating-point desktop when there is one (HDR), else plain 8-bit.
-            let wide = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
-            let formats = if now.hdr { &wide[..] } else { &wide[1..] };
-            let dup = match output.cast::<IDXGIOutput5>().and_then(|o5| o5.DuplicateOutput1(&self.dev, 0, formats)) {
+            let dup = match output.cast::<IDXGIOutput5>().and_then(|o5| o5.DuplicateOutput1(&self.dev, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])) {
                 Ok(d) => d,
                 Err(_) => output.cast::<IDXGIOutput1>()?.DuplicateOutput(&self.dev).context("Windows refused to share the screen")?,
             };
@@ -491,11 +475,7 @@ impl Grabber {
 
     /// Turn the last screen image into a finished frame (still on the graphics card).
     fn draw(&mut self, with_cursor: bool) {
-        if let Some(d) = self.live.lock().unwrap().take() {
-            (self.disp.white_nits, self.disp.peak_nits) = (d.white_nits, d.peak_nits);
-        }
         let Some((_, srv, d)) = &self.desk else { return };
-        let scrgb = d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
         // An upright position (u, v) in the grabbed image, which isn't rotated.
         let (uvm, uvo) = match self.rotation {
             DXGI_MODE_ROTATION_ROTATE90 => ([0.0, 1.0, -1.0, 0.0], [0.0, 1.0]),
@@ -510,13 +490,10 @@ impl Grabber {
         let near = |a: f32, b: u32| if (a - b as f32).abs() < 2.0 { b as f32 } else { a.round() };
         let (vw, vh) = (near(sw as f32 * f, self.rgb.w), near(sh as f32 * f, self.rgb.h));
         let (vx, vy) = (((self.rgb.w as f32 - vw) / 2.0).floor(), ((self.rgb.h as f32 - vh) / 2.0).floor());
-        // Without HDR a floating-point desktop has white at 1.0.
-        let white = if self.disp.hdr { self.disp.white_nits.max(80.0) } else { 80.0 };
         let p = Params {
             uvm,
-            uvo: [uvo[0], uvo[1], 80.0 / white, (self.disp.peak_nits / white).max(1.0)],
+            uvo: [uvo[0], uvo[1], 0.0, 0.0],
             taps: [(1.0 / f - 0.01).ceil().clamp(1.0, 4.0), 1.0 / vw, 1.0 / vh, 0.0],
-            mode: [scrgb as u32 as f32, (self.out == Out::P010) as u32 as f32, white.max(if self.disp.hdr { 80.0 } else { 203.0 }), 0.0],
         };
         unsafe {
             self.ctx.UpdateSubresource(&self.params, 0, None, &p as *const _ as _, 0, 0);
@@ -557,7 +534,6 @@ impl Grabber {
         let n = self.rgb.w as usize * self.rgb.h as usize;
         match self.out {
             Out::Nv12 => n * 3 / 2,
-            Out::P010 => n * 3,
             Out::Bgra => n * 4,
         }
     }
@@ -568,7 +544,6 @@ impl Grabber {
         let (w, h) = (self.rgb.w as usize, self.rgb.h as usize);
         let unit = match self.out {
             Out::Nv12 => 1,
-            Out::P010 => 2,
             Out::Bgra => 4,
         };
         let mut at = 0;
@@ -733,32 +708,13 @@ impl Drop for Timer {
 mod tests {
     use super::*;
 
-    fn half(f: f32) -> u16 {
-        // Enough of float -> half for test values (0 and normal numbers).
-        if f == 0.0 {
-            return 0;
-        }
-        let b = f.to_bits();
-        ((b >> 16) & 0x8000) as u16 | ((((b >> 23) & 0xff) as i32 - 112) as u16) << 10 | ((b >> 13) & 0x3ff) as u16
-    }
-
-    fn srgb_to_linear(v: f32) -> f32 {
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    }
-
-    fn hdr_display(white: f32) -> Display {
-        Display {
-            index: 0, adapter: 0, output: 0, device: "test".into(), name: String::new(), w: 64, h: 64, x: 0, y: 0, rotated: false,
-            hz: 60, primary: true, hdr_supported: true, hdr: true, white_nits: white, peak_nits: 1000.0,
-        }
-    }
-
-    /// Push a solid scRGB color through the real shaders and read the result back.
-    fn through(color: [f32; 3], white: f32, out: Out) -> Vec<u8> {
-        let mut g = Grabber::with_adapter(None, hdr_display(white), 64, 64, out).unwrap();
-        let px: Vec<u8> = (0..64 * 64).flat_map(|_| [color[0], color[1], color[2], 1.0].map(half)).flat_map(|h| h.to_le_bytes()).collect();
-        let d = tex_desc(64, 64, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE.0 as u32);
-        let t = make_tex(&g.dev, &d, Some((&px, 64 * 8))).unwrap();
+    /// Push a solid color through the real shaders, at half size, and read the result back.
+    fn through(c: [u8; 3], out: Out) -> Vec<u8> {
+        let screen = Display { index: 0, adapter: 0, output: 0, device: "test".into(), name: String::new(), w: 128, h: 128, x: 0, y: 0, rotated: false, hz: 60, primary: true };
+        let mut g = Grabber::with_adapter(None, screen, 64, 64, out).unwrap();
+        let px = [c[2], c[1], c[0], 255].repeat(128 * 128);
+        let d = tex_desc(128, 128, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE.0 as u32);
+        let t = make_tex(&g.dev, &d, Some((&px, 128 * 4))).unwrap();
         g.desk = Some((t.clone(), make_srv(&g.dev, &t).unwrap(), d));
         g.draw(false);
         let mut o = vec![0u8; g.frame_bytes()];
@@ -766,50 +722,24 @@ mod tests {
         o
     }
 
-    /// SDR apps on an HDR desktop must come out with the exact colors they had.
     #[test]
-    fn sdr_content_on_hdr_desktop_is_unchanged() {
-        for white in [80.0, 200.0, 280.0, 480.0] {
-            for c in [[0u8, 0, 0], [30, 30, 30], [128, 128, 128], [200, 40, 90], [18, 52, 86], [230, 230, 230]] {
-                let lin = c.map(|v| srgb_to_linear(v as f32 / 255.0) * white / 80.0);
-                let o = through(lin, white, Out::Bgra);
-                for (got, want) in [o[2], o[1], o[0]].iter().zip(c) {
-                    assert!((*got as i32 - want as i32).abs() <= 1, "white {white}: {c:?} became {:?}", [o[2], o[1], o[0]]);
-                }
-            }
+    fn colors_stay_as_they_are() {
+        for c in [[0u8, 0, 0], [30, 30, 30], [128, 128, 128], [200, 40, 90], [18, 52, 86], [255, 255, 255]] {
+            let o = through(c, Out::Bgra);
+            assert_eq!([o[2], o[1], o[0]], c);
         }
-    }
-
-    /// What the old 8-bit capture did: anything above 80 nits was cut off.
-    #[test]
-    fn highlights_roll_off_instead_of_clipping() {
-        let at = |nits: f32| through([nits / 80.0; 3], 200.0, Out::Bgra)[1];
-        let (white, bright, sun) = (at(200.0), at(500.0), at(1000.0));
-        assert!(white >= 243, "SDR white became {white}");
-        assert!(white < bright && bright < sun && sun >= 254, "{white} {bright} {sun}");
-        // A bright red stays red.
-        let o = through([10.0, 1.0, 0.5], 200.0, Out::Bgra);
-        assert!(o[2] > 240 && o[1] < 110 && o[0] < 90, "{:?}", &o[..4]);
     }
 
     #[test]
     fn nv12_levels() {
-        // Black, SDR gray 128 and near white in BT.709 video range.
-        for (v, want) in [(0.0, 16.0), (128.0 / 255.0, 16.0 + 219.0 * 128.0 / 255.0)] {
-            let o = through([srgb_to_linear(v) * 2.5; 3], 200.0, Out::Nv12);
-            assert!((o[64 * 32 + 32] as f32 - want).abs() <= 1.0, "Y {} wanted {want}", o[64 * 32 + 32]);
-            assert!((o[64 * 64 + 100] as i32 - 128).abs() <= 1, "gray must have no color");
-        }
-    }
-
-    #[test]
-    fn pq_levels() {
-        // Known PQ values: 100 nits = 0.5081, 203 nits = 0.5807, 1000 nits = 0.7518.
-        for (nits, pq) in [(100.0, 0.5081), (203.0, 0.5807), (1000.0, 0.7518)] {
-            let o = through([nits / 80.0; 3], 200.0, Out::P010);
-            let i = (64 * 32 + 32) * 2;
-            let code = (u16::from_le_bytes([o[i], o[i + 1]]) >> 6) as f32;
-            assert!((code - (64.0 + 876.0 * pq)).abs() <= 2.0, "{nits} nits: {code}");
+        // BT.709 video range, worked out from its definition.
+        for c in [[0u8, 0, 0], [128, 128, 128], [255, 255, 255], [200, 40, 90], [20, 180, 60]] {
+            let [r, g, b] = c.map(|v| v as f32 / 255.0);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let want = [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748];
+            let o = through(c, Out::Nv12);
+            let got = [o[64 * 32 + 32], o[64 * 64 + 100], o[64 * 64 + 101]];
+            assert!(got.iter().zip(want).all(|(g, w)| (*g as f32 - w).abs() <= 1.0), "{c:?}: {got:?}, wanted {want:?}");
         }
     }
 }

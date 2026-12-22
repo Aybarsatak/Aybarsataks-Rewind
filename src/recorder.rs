@@ -1,7 +1,7 @@
 //! Instant-replay recorder.
 //!
-//! Video: each recorded monitor has its own pipeline. A plain SDR monitor at its own
-//! size is grabbed by FFmpeg (frames stay on the GPU); HDR, rotated or resized ones by
+//! Video: each recorded monitor has its own pipeline. A plain monitor at its own size is
+//! grabbed by FFmpeg (frames stay on the GPU); rotated or resized ones, or two at once, by
 //! Rewind's own grabber (grab.rs). FFmpeg encodes on the GPU (NVIDIA, AMD or Intel; the
 //! CPU as a last resort) into 1-second MPEG-TS segments on disk. Rewind deletes
 //! segments older than the buffer (2 minutes, or hours in full-session mode).
@@ -64,7 +64,6 @@ struct Run {
     encoder: Encoder,
     ffmpeg: u32,
     stop: Arc<AtomicBool>,
-    live: Arc<Mutex<Option<Display>>>,
 }
 
 impl Run {
@@ -98,8 +97,6 @@ struct RunInfo {
     kind: String,
     w: u32,
     h: u32,
-    hdr: bool,
-    white: f32,
     /// Clock time of stream time 0, when Rewind's own grabber set it.
     exact: Option<f64>,
     /// Otherwise: (clock time we heard a segment finish) - (its end in the stream).
@@ -181,7 +178,7 @@ impl Recorder {
                 let (w, h) = display::target_size(r.display.w, r.display.h, e.cfg.resolution);
                 cams.push(serde_json::json!({
                     "monitor": r.display.index, "label": r.display.label(), "name": r.display.name, "w": w, "h": h,
-                    "hdrOn": r.display.hdr, "hdrKept": matches!(r.feed, Feed::Raw { hdr: true, .. }), "encoder": r.encoder.label(),
+                    "encoder": r.encoder.label(),
                     "direct": matches!(r.feed, Feed::Desktop(_)),
                 }));
             }
@@ -265,8 +262,7 @@ impl Engine {
         });
     }
 
-    /// Follow the monitors: HDR switched on or off, a new resolution or rotation
-    /// restarts that monitor's pipeline; a new brightness is passed on as it runs.
+    /// Follow the monitors: a new resolution or rotation restarts that monitor's pipeline.
     fn watch_displays(&self) {
         let mut watch = display::Watch::new();
         let mut odd = vec![0; self.cams.len()];
@@ -278,7 +274,7 @@ impl Engine {
                 let Some(d) = all.iter().find(|d| d.device == run.display.device) else { continue };
                 let old = &run.display;
                 let size = |d: &Display| display::target_size(d.w, d.h, self.cfg.resolution);
-                if d.hdr != old.hdr || d.rotated != old.rotated {
+                if d.rotated != old.rotated {
                     run.end();
                 } else if size(d) != size(old) {
                     // A game may switch the resolution for a moment; only follow if it stays.
@@ -289,9 +285,6 @@ impl Engine {
                     }
                 } else {
                     odd[i] = 0;
-                    if d.white_nits != old.white_nits || d.peak_nits != old.peak_nits {
-                        *run.live.lock().unwrap() = Some(d.clone());
-                    }
                 }
             }
         }
@@ -356,11 +349,11 @@ impl Engine {
     /// How to record a monitor: the cheapest way that gets the picture right.
     fn choose_feed(&self, d: &Display, avoid_direct: bool) -> Feed {
         let (w, h) = display::target_size(d.w, d.h, self.cfg.resolution);
-        let plain = !d.hdr && !d.rotated && d.adapter == 0 && (w, h) == (d.w, d.h) && self.cams.len() == 1;
+        let plain = !d.rotated && d.adapter == 0 && (w, h) == (d.w, d.h) && self.cams.len() == 1;
         if plain && !avoid_direct {
             Feed::Desktop(d.output)
         } else {
-            Feed::Raw { w, h, hdr: d.hdr && self.cfg.hdr == "hdr" }
+            Feed::Raw { w, h }
         }
     }
 
@@ -407,7 +400,7 @@ impl Engine {
         cmd.current_dir(&dir).args(["-loglevel", "warning", "-nostats"]);
         match feed {
             Feed::Desktop(_) => cmd.stdin(Stdio::null()),
-            Feed::Raw { hdr, .. } => match util::big_pipe((w * h) as usize * if hdr { 6 } else { 3 }) {
+            Feed::Raw { .. } => match util::big_pipe((w * h) as usize * 3) {
                 Ok((r, w)) => {
                     pipe = Some(w);
                     cmd.stdin(Stdio::from(r))
@@ -433,16 +426,14 @@ impl Engine {
         };
         util::tie_to_app(&child);
         let stop = Arc::new(AtomicBool::new(false));
-        let live = Arc::new(Mutex::new(None));
         {
             let mut v = cam.video.lock().unwrap();
             v.running = true;
             v.error.clear();
-            let hdr = matches!(feed, Feed::Raw { hdr: true, .. });
-            let kind = format!("{}{} {w}x{h} {}", if matches!(feed, Feed::Desktop(_)) { "direct " } else { "" }, enc.id(), if hdr { "hdr" } else { "sdr" });
-            v.runs.insert(run, RunInfo { kind, w, h, hdr, white: d.white_nits, exact: None, lag: VecDeque::new() });
+            let kind = format!("{}{} {w}x{h}", if matches!(feed, Feed::Desktop(_)) { "direct " } else { "" }, enc.id());
+            v.runs.insert(run, RunInfo { kind, w, h, exact: None, lag: VecDeque::new() });
         }
-        *cam.now.lock().unwrap() = Some(Run { display: d.clone(), feed, encoder: enc, ffmpeg: child.id(), stop: stop.clone(), live: live.clone() });
+        *cam.now.lock().unwrap() = Some(Run { display: d.clone(), feed, encoder: enc, ffmpeg: child.id(), stop: stop.clone() });
         if self.stop.load(Ordering::Relaxed) {
             util::kill(child.id()); // stopped while we were starting
         }
@@ -450,15 +441,13 @@ impl Engine {
         std::thread::scope(|s| {
             let grab = pipe.map(|mut pipe| {
                 let stop = stop.clone();
-                let hdr = matches!(feed, Feed::Raw { hdr: true, .. });
                 let d = &d;
                 s.spawn(move || {
                     unsafe {
                         use windows::Win32::System::Threading::*;
                         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                     }
-                    let r = Grabber::open(d, w, h, if hdr { Out::P010 } else { Out::Nv12 }).and_then(|mut g| {
-                        g.live = live;
+                    let r = Grabber::open(d, w, h, Out::Nv12).and_then(|mut g| {
                         g.pump(fps, &mut pipe, &stop, &mut |t0| {
                             if let Some(r) = cam.video.lock().unwrap().runs.get_mut(&run) {
                                 r.exact = Some(t0);
@@ -607,8 +596,6 @@ impl Engine {
                         width: info.w,
                         height: info.h,
                         fps: self.cfg.fps,
-                        hdr: info.hdr,
-                        white: info.white,
                     });
                     saved.push(name.clone());
                 }
@@ -671,9 +658,6 @@ impl Engine {
                 c.args(["-map", &format!("{}:a:0", i + 1)]);
             }
             c.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]);
-            if kinds[gi].hdr {
-                c.args(["-tag:v", "hvc1"]); // Apple players only take HEVC under this name
-            }
             for (i, t) in tracks.iter().enumerate() {
                 // MP4 keeps track names in the handler name; other formats use the title.
                 c.arg(format!("-metadata:s:a:{i}")).arg(format!("title={}", t.label));
@@ -721,8 +705,6 @@ impl Engine {
             }
         }
         std::fs::rename(&part, out)?;
-        let mut info = info;
-        info.hdr &= kinds.iter().all(|k| k.kind == info.kind);
         Ok((total, tracks, info))
     }
 
@@ -738,8 +720,8 @@ impl Engine {
             .output()?)
     }
 
-    /// The recording changed in the middle of the clip (another resolution, HDR switched
-    /// on or off): fit every piece to the last one's shape. This one has to re-encode.
+    /// The recording changed in the middle of the clip (another resolution): fit every
+    /// piece to the last one's shape. This one has to re-encode.
     fn join_mixed(&self, pieces: &[PathBuf], kinds: &[&RunInfo], tracks: usize, out: &Path) -> Result<std::process::Output> {
         let last = kinds.last().unwrap();
         let mut c = util::ffmpeg();
@@ -748,10 +730,9 @@ impl Engine {
             c.arg("-i").arg(p);
         }
         let mut f = String::new();
-        for (i, k) in kinds.iter().enumerate() {
-            let map = if k.hdr { crate::render::tone_map(k.white) + "," } else { String::new() };
+        for i in 0..kinds.len() {
             f += &format!(
-                "[{i}:v:0]{map}scale={w}:{h}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:-1:-1,setsar=1,fps={},format=yuv420p[v{i}];",
+                "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:-1:-1,setsar=1,fps={},format=yuv420p[v{i}];",
                 self.cfg.fps,
                 w = last.w,
                 h = last.h

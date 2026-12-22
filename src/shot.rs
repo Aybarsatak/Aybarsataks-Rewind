@@ -1,5 +1,4 @@
-//! Screenshots: a PNG of one monitor or of each one, in their own folder. HDR screens
-//! are converted with the same color math as clips.
+//! Screenshots: a PNG of one monitor or of each one, in their own folder.
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};

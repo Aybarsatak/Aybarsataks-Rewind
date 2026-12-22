@@ -27,6 +27,8 @@ fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
         "app.css" => ("text/css; charset=utf-8", include_bytes!("../ui/app.css")),
         "app.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
         "settings.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/settings.js")),
+        "sound.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/sound.js")),
+        "friends.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/friends.js")),
         "theme.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
         "editor.html" => ("text/html; charset=utf-8", include_bytes!("../ui/editor.html")),
         "editor.css" => ("text/css; charset=utf-8", include_bytes!("../ui/editor.css")),
@@ -37,7 +39,7 @@ fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
 }
 
 /// "#rrggbb" as numbers.
-fn rgb(c: &Value) -> Option<(u8, u8, u8)> {
+pub fn rgb(c: &Value) -> Option<(u8, u8, u8)> {
     let h = c.as_str()?.strip_prefix('#').filter(|h| h.len() == 6)?;
     let n = u32::from_str_radix(h, 16).ok()?;
     Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
@@ -59,6 +61,17 @@ impl Ui {
             .with_min_inner_size(LogicalSize::new(980.0, 640.0))
             .with_window_icon(Icon::from_resource(1, None).ok())
             .build(target)?;
+        // In the middle of the screen, and never bigger than it.
+        if let Some(m) = window.current_monitor().or(window.primary_monitor()) {
+            let (screen, at, size) = (m.size(), m.position(), window.outer_size());
+            let room = screen.height.saturating_sub((56.0 * m.scale_factor()) as u32); // the taskbar
+            let (w, h) = (size.width.min(screen.width), size.height.min(room));
+            if (w, h) != (size.width, size.height) {
+                let inner = window.inner_size();
+                window.set_inner_size(tao::dpi::PhysicalSize::new(inner.width.min(w), inner.height + h - size.height));
+            }
+            window.set_outer_position(tao::dpi::PhysicalPosition::new(at.x + (screen.width - w) as i32 / 2, at.y + (room - h) as i32 / 2));
+        }
         let (r, g, b) = rgb(&chrome["bg"]).unwrap_or((17, 18, 20));
         let mut ctx = WebContext::new(Some(util::data_dir().join("webview")));
         let a = app.clone();
@@ -217,6 +230,13 @@ fn names(args: &Value) -> Vec<String> {
     args["names"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
+/// The id a clip has on Medal, if it was uploaded there (the last time, if more than once).
+fn on_medal(app: &App, name: &str) -> Option<String> {
+    let u = app.lib.meta(name).uploads.into_iter().rev().find(|u| u.target == "medal")?;
+    // Uploads from before version 3 only kept the link, which ends with the id.
+    Some(if u.id.is_empty() { u.url.rsplit('/').next().unwrap_or("").to_string() } else { u.id })
+}
+
 fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args[key].as_str().unwrap_or("")
 }
@@ -228,7 +248,6 @@ fn settings(app: &App) -> Value {
         .map(|d| {
             json!({
                 "index": d.index, "label": d.label(), "name": d.name, "w": d.w, "h": d.h, "hz": d.hz, "primary": d.primary,
-                "hdr": d.hdr, "hdrSupported": d.hdr_supported,
                 "sizes": config::RESOLUTIONS.map(|r| { let (w, h) = display::target_size(d.w, d.h, r); json!([w, h]) }),
             })
         })
@@ -443,12 +462,20 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         "retryJob" => app.jobs.retry(id()),
         "dismissJob" => app.jobs.dismiss(args["id"].as_u64()),
         "comments" => {
-            let u = app.lib.meta(name).uploads.into_iter().rev().find(|u| u.target == "medal").ok_or_else(|| anyhow!("this clip isn't on Medal yet"))?;
-            // Uploads from before version 3 only kept the link, which ends with the id.
-            let cid = if u.id.is_empty() { u.url.rsplit('/').next().unwrap_or("").to_string() } else { u.id };
-            let mut v = upload::medal_comments(&cid, args["after"].as_str(), &config().client_id)?;
-            v["url"] = json!(u.url);
-            return Ok(v);
+            let id = on_medal(app, name).ok_or_else(|| anyhow!("this clip isn't on Medal yet"))?;
+            return upload::medal_comments(&id, args["after"].as_str(), &config().client_id);
+        }
+        "friends" => return upload::medal_friends(&config().client_id),
+        "tagFriend" => {
+            let friend: crate::library::Friend = serde_json::from_value(args["friend"].clone())?;
+            let on = args["on"].as_bool().unwrap_or(true);
+            for n in names(args) {
+                // On Medal already: it has to know too. Otherwise the tag goes along with the upload.
+                if let Some(id) = on_medal(app, &n) {
+                    upload::medal_tag(&id, &friend.id, on, &config().client_id)?;
+                }
+                app.lib.set_tagged(&n, &friend, on)?;
+            }
         }
         "copyText" => return Ok(json!(util::set_clipboard(str_arg(args, "text")))),
         "openUrl" => {
@@ -504,9 +531,13 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
             sound::play_always();
         }
         "testSound" => sound::play_always(),
+        "testPopup" => {
+            let _ = proxy.send_event(UserEvent::TestPopup);
+        }
         "chooseFolder" => return Ok(pick_folder(if str_arg(args, "which") == "shots" { "Folder for screenshots" } else { "Folder for clips" })),
 
         // updates and feedback
+        "startPage" => return Ok(json!(app.start_page.lock().unwrap().take())),
         "update" => return Ok(app.update.view()),
         "updateCheck" => return Ok(json!(update::check(app, proxy, false)?)),
         "updateDownload" => update::download(app, proxy)?,
@@ -533,6 +564,7 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         "openClip" => *app.open_clip.lock().unwrap() = Some(name.to_string()).filter(|n| !n.is_empty()),
         "prepare" => return app.lib.prepare(name, &progress),
         "saveEdit" => app.lib.save_edit(name, edit())?,
+        "setVolumes" => app.lib.set_volumes(name, args["volumes"].clone())?,
         "newProject" => return Ok(json!(app.lib.new_project(str_arg(args, "title"), args["edit"].clone()))),
         "project" => return Ok(json!(app.lib.project(str_arg(args, "project"))?)),
         "saveProject" => app.lib.save_project(str_arg(args, "project"), args["title"].as_str(), edit())?,

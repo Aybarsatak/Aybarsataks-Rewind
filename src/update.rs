@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 
 use crate::render::Cancel;
@@ -159,7 +159,9 @@ pub fn check(app: &App, proxy: &EventLoopProxy<UserEvent>, quiet: bool) -> Resul
     if matches!(u.state.lock().unwrap().stage, "downloading" | "ready" | "installing") {
         return Ok(true);
     }
-    u.set(proxy, |s| (s.stage, s.error) = ("checking", String::new()));
+    if !quiet {
+        u.set(proxy, |s| (s.stage, s.error) = ("checking", String::new()));
+    }
     let host = test_host();
     let url = match &host {
         Some(h) => format!("{h}/latest"),
@@ -308,30 +310,25 @@ pub fn install(app: &App, proxy: &EventLoopProxy<UserEvent>) -> Result<()> {
     Ok(())
 }
 
-/// Check shortly after starting and then once a day, if that's switched on.
+/// Look for a new version shortly after starting and then every half hour, if that's
+/// switched on, and say so on the screen: once a day until it's installed.
 pub fn schedule(app: Arc<App>, proxy: EventLoopProxy<UserEvent>) {
     let _ = std::fs::remove_dir_all(updates_dir()); // the installer of the last update
+    let every = Duration::from_secs(if test_host().is_some() { 3 } else { 30 * 60 });
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(20));
-        let mut told = String::new();
+        std::thread::sleep(Duration::from_secs(20).min(every));
+        let mut told: Option<(String, Instant)> = None;
         loop {
-            let mut wait = Duration::from_secs(24 * 3600);
-            if app.cfg.lock().unwrap().auto_update {
-                match check(&app, &proxy, true) {
-                    Ok(true) => {
-                        let v = app.update.state.lock().unwrap().found.as_ref().map(|r| r.version.clone()).unwrap_or_default();
-                        if v != told {
-                            let _ = proxy.send_event(UserEvent::Notify { title: format!("Rewind {v} is available"), text: "Open Rewind to install it.".into() });
-                            told = v;
-                        }
-                    }
-                    Ok(false) => {}
-                    Err(_) => wait = Duration::from_secs(3600),
+            if app.cfg.lock().unwrap().auto_update && check(&app, &proxy, true).unwrap_or(false) {
+                let v = app.update.state.lock().unwrap().found.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                let known = told.as_ref().is_some_and(|(t, at)| *t == v && at.elapsed() < Duration::from_secs(24 * 3600));
+                // Not in the middle of a game: that can wait until it's over.
+                if !known && crate::apps::foreground_app().is_none() {
+                    let _ = proxy.send_event(UserEvent::UpdateFound(v.clone()));
+                    told = Some((v, Instant::now()));
                 }
-            } else {
-                wait = Duration::from_secs(600);
             }
-            std::thread::sleep(wait);
+            std::thread::sleep(every);
         }
     });
 }

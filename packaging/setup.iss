@@ -4,7 +4,7 @@
 ; Installs for the current user only (no admin prompt), adds Start menu and desktop
 ; shortcuts, optionally starts with Windows, and registers an uninstaller.
 
-#define AppVersion "3.0.1"
+#define AppVersion "3.1.0"
 #define AppName "Aybarsatak's Rewind"
 
 [Setup]
@@ -62,8 +62,8 @@ Filename: "{app}\Rewind.exe"; Parameters: "--updated"; Flags: nowait; Check: IsU
 Filename: "{app}\Rewind.exe"; Parameters: "--cleanup"; Flags: runhidden waituntilterminated; RunOnceId: "RewindCleanup"
 
 [Code]
-// Rewind's own updater runs this setup with /UPDATE=1: keep the user's choices, wait for
-// Rewind to close, and open it again afterwards.
+// Rewind's own updater runs this setup with /UPDATE=1: keep the user's choices and open
+// Rewind again afterwards.
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
@@ -75,19 +75,42 @@ begin
   Result := ExpandConstant('{param:PORTABLE|0}') = '1';
 end;
 
+function OpenEvent(Access: DWORD; Inherit: BOOL; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Event: THandle): BOOL;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+// The name a running Rewind goes by, the same as app_id() in src\util.rs.
+function RunningName: String;
+begin
+  Result := GetEnv('REWIND_PROFILE');
+  if Result = '' then
+    Result := 'Rewind'
+  else
+    Result := 'Rewind-' + Result;
+end;
+
+// Setup's own way of closing programs doesn't work on Rewind: being asked to close, it only
+// goes to the tray and keeps recording. So ask it to quit, like the uninstaller does.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I: Integer;
+  Quit: THandle;
 begin
   Result := '';
-  if IsUpdate then
+  Quit := OpenEvent(2 { EVENT_MODIFY_STATE }, False, 'Local\' + RunningName + '.Quit');
+  if Quit <> 0 then
   begin
-    for I := 1 to 60 do
-    begin
-      if not CheckForMutexes('Local\Rewind.SingleInstance') then
-        Exit;
-      Sleep(500);
-    end;
-    Result := 'Rewind is still running. Close it and try the update again.';
+    SetEvent(Quit);
+    CloseHandle(Quit);
   end;
+  for I := 1 to 150 do
+  begin
+    if not CheckForMutexes('Local\' + RunningName + '.SingleInstance') then
+      Exit;
+    Sleep(200);
+  end;
+  Result := 'Rewind is still running. Right-click its icon next to the clock, choose Quit, and try again.';
 end;

@@ -1,4 +1,4 @@
-"""Draws Rewind's icon (a record dot with a rewind arrow on a vermilion tile).
+"""Draws Rewind's icon: a round record button (white ring, dark gap, red dot).
 
 Writes assets/icon.ico (16-256 px) and assets/icon-256.png. Only needs Python itself.
     python tools/make_icon.py
@@ -6,43 +6,20 @@ Writes assets/icon.ico (16-256 px) and assets/icon-256.png. Only needs Python it
 import math, struct, zlib, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "assets"
-TILE_TOP, TILE_BOTTOM, INK = (255, 96, 56), (236, 58, 30), (255, 255, 255)
-
-
-def tri(px, py, pts):
-    """Signed distance to a convex polygon (negative inside)."""
-    inside, best = True, 1e9
-    for i in range(len(pts)):
-        (ax, ay), (bx, by) = pts[i], pts[(i + 1) % len(pts)]
-        ex, ey, wx, wy = bx - ax, by - ay, px - ax, py - ay
-        t = max(0, min(1, (wx * ex + wy * ey) / (ex * ex + ey * ey)))
-        best = min(best, math.hypot(wx - ex * t, wy - ey * t))
-        if ex * wy - ey * wx > 0:
-            inside = False
-    return -best if inside else best
-
-
-def rbox(px, py, half, r):
-    qx, qy = abs(px - 0.5) - half + r, abs(py - 0.5) - half + r
-    return math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
+RED, DARK, WHITE = (255, 77, 94), (20, 21, 27), (240, 240, 245)
 
 
 def draw(n):
-    small = n <= 24
-    margin = 0.0 if n <= 32 else 0.03
-    arrow = [(0.13, 0.5), (0.47, 0.80), (0.47, 0.20)] if small else [(0.165, 0.5), (0.465, 0.755), (0.465, 0.245)]
-    cx, cr = (0.70, 0.175) if small else (0.68, 0.155)
     px = bytearray()
-    aa = 1.0 / n
-    cov = lambda d: max(0.0, min(1.0, 0.5 - d / aa))
+    cov = lambda d: max(0.0, min(1.0, 0.5 - d))  # d: distance outside a circle's edge, in pixels
     for y in range(n):
         for x in range(n):
-            u, v = (x + 0.5) / n, (y + 0.5) / n
-            a = cov(rbox(u, v, 0.5 - margin, 0.10))
-            ink = max(cov(tri(u, v, arrow)), cov(math.hypot(u - cx, v - 0.5) - cr))
-            col = [t + (b - t) * v for t, b in zip(TILE_TOP, TILE_BOTTOM)]
-            col = [c + (i - c) * ink for c, i in zip(col, INK)]
-            px += bytes(int(c + 0.5) for c in col) + bytes([int(a * 255 + 0.5)])
+            d, r = math.hypot(x + 0.5 - n / 2, y + 0.5 - n / 2), n / 2
+            col = WHITE
+            for inner, edge in ((DARK, 0.62), (RED, 0.42)):
+                k = cov(d - r * edge)
+                col = [c + (i - c) * k for c, i in zip(col, inner)]
+            px += bytes(int(c + 0.5) for c in col) + bytes([int(cov(d - r + 0.5) * 255 + 0.5)])
     return bytes(px)
 
 

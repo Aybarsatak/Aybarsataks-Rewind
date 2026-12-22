@@ -24,7 +24,8 @@ window.__reply = (id, ok, data) => {
 window.__event = (type, d) => {
   switch (type) {
     case 'saving': say('Saving the clip', '', 0); break;
-    case 'clipSaved': say(d.length > 1 ? `${d.length} clips saved` : 'Clip saved'); refresh(); break;
+    case 'clipSaved': say(d); refresh(); break;
+    case 'goto': goTo(d); break;
     case 'error': say(d, 'bad', 7000); break;
     case 'library': refresh(); break;
     case 'shot': say(d.length > 1 ? `${d.length} screenshots saved` : 'Screenshot saved'); if (view === 'shots') loadShots(); break;
@@ -112,7 +113,8 @@ const askText = (title, label, value, ok = 'Save') => dialog({title, ok, html: `
 let view = 'library', S = null, status = {};
 function show(v) {
   view = v;
-  for (const s of $$('.view')) { s.classList.toggle('hidden', s.id !== v); s.classList.toggle('in', s.id === v); }
+  const id = v === 'friends' ? 'friendsPage' : v;
+  for (const s of $$('.view')) { s.classList.toggle('hidden', s.id !== id); s.classList.toggle('in', s.id === id); }
   if (v !== 'viewer') closeViewer();
   renderNav();
   if (v === 'library') renderClips();
@@ -120,7 +122,11 @@ function show(v) {
   if (v === 'projects') renderProjects();
   if (v === 'archive') renderArchive();
   if (v === 'settings') renderSettings();
+  if (v === 'friends') { paintFriends(); loadFriends(); }
+  placeFriends();
 }
+/** Where a click on a pop-up leads. */
+function goTo(p) { if (p === 'updates' && !$('#edframe')) { show('settings'); goSection('updates'); } }
 
 // ---------- recorder status ----------
 async function pollStatus() {
@@ -130,7 +136,7 @@ async function pollStatus() {
   r.className = 'rec ' + (s.recording ? 'live' : s.error ? 'err' : '');
   $('#recSt').textContent = s.recording ? 'Recording' : s.error ? 'Recorder is restarting' : 'Starting';
   $('#recBar').style.width = (full ? clamp(s.buffered / full * 100, 0, 100) : s.recording ? 100 : 0) + '%';
-  const cams = s.cams || [], cam = cams.map(c => `${Math.min(c.w, c.h)}p${c.hdrOn ? (c.hdrKept ? ' HDR' : ' from HDR') : ''}`).join(' + ');
+  const cams = s.cams || [], cam = cams.map(c => `${Math.min(c.w, c.h)}p`).join(' + ');
   $('#recTx').innerHTML = s.recording ? `<kbd>${esc(prettyKey(s.hotkey))}</kbd> saves the last ${full && s.buffered >= full - .5 ? clock(full) : clock(s.buffered)}<br>${esc(cam)}, ${s.fps} fps` : esc((s.error || '').split('\n').pop().slice(0, 120));
   r.title = s.apps?.length ? 'Sound recorded from: ' + s.apps.join(', ') : '';
   for (const e of $$('.hk')) e.textContent = prettyKey(s.hotkey);
@@ -146,7 +152,7 @@ async function refresh() {
   let r; try { r = await call('list'); } catch (e) { return fail(e); }
   ({clips, archived, projects, categories, usedInEdits} = r);
   for (const n of [...picked]) if (!clips.some(c => c.name === n)) picked.delete(n);
-  if (filter.kind === 'cat' && !categories.includes(filter.value) || filter.kind === 'game' && !clips.some(c => c.game === filter.value)) filter = {kind: 'all'};
+  if (filter.kind === 'cat' && !categories.includes(filter.value) || filter.kind === 'game' && !clips.some(c => c.game === filter.value) || filter.kind === 'friend' && !clips.some(c => passes(c, filter))) filter = {kind: 'all'};
   renderNav();
   if (view === 'library') renderClips();
   if (view === 'projects') renderProjects();
@@ -154,10 +160,10 @@ async function refresh() {
   if (view === 'viewer') viewerChanged();
 }
 const FILTERS = {all: ['All clips', 'clips', () => true], fav: ['Favorites', 'star', c => c.favorite], up: ['Shared', 'upload', c => c.uploads.length], notup: ['Not shared yet', 'eye', c => !c.uploads.length]};
-const passes = (c, f) => f.kind === 'game' ? c.game === f.value : f.kind === 'cat' ? c.categories.includes(f.value) : FILTERS[f.kind][2](c);
+const passes = (c, f) => f.kind === 'game' ? c.game === f.value : f.kind === 'cat' ? c.categories.includes(f.value) : f.kind === 'friend' ? c.tagged.some(t => t.id === f.value) : FILTERS[f.kind][2](c);
 function visible() {
   const q = query.trim().toLowerCase(), l = Theme.layout;
-  const out = clips.filter(c => passes(c, filter) && (!q || (bare(c.name) + ' ' + (c.game || '') + ' ' + c.categories.join(' ')).toLowerCase().includes(q)));
+  const out = clips.filter(c => passes(c, filter) && (!q || (bare(c.name) + ' ' + (c.game || '') + ' ' + c.categories.join(' ') + ' ' + c.tagged.map(t => t.name).join(' ')).toLowerCase().includes(q)));
   const by = {old: (a, b) => a.modified - b.modified, name: (a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}), long: (a, b) => b.duration - a.duration, big: (a, b) => b.size - a.size}[l.sort];
   return by ? out.sort(by) : out;
 }
@@ -172,7 +178,7 @@ function renderNav() {
     + (games.length ? '<h3>Games</h3>' + games.map(g => nv({kind: 'game', value: g}, g, '', clips.filter(c => c.game === g).length)).join('') : '')
     + `<h3>Categories<button class="plain sm sq" id="addCat" title="New category" aria-label="New category">${icon('plus')}</button></h3>`
     + (categories.map(c => nv({kind: 'cat', value: c}, c, '', clips.filter(x => x.categories.includes(c)).length, 'data-drop')).join('') || '<p class="small muted" style="margin:0 8px">Make one, then drag clips onto it.</p>')
-    + '<h3>More</h3>' + go('shots', 'Screenshots', 'camera') + go('projects', 'Projects', 'layers', projects.length) + go('archive', 'Archive', 'archive', archived.length) + go('settings', 'Settings', 'gear')
+    + '<h3>More</h3>' + go('friends', 'Friends', 'friends', friends?.filter(f => f.online).length) + go('shots', 'Screenshots', 'camera') + go('projects', 'Projects', 'layers', projects.length) + go('archive', 'Archive', 'archive', archived.length) + go('settings', 'Settings', 'gear')
     + `<button class="nv" id="fbNav">${icon('comment')}<span>Feedback</span></button>`;
 }
 $('#navs').onclick = async e => {
@@ -213,8 +219,8 @@ function renderBar() {
   if (n) {
     const all = n === visible().length;
     b.innerHTML = `<button class="plain sq sm" data-a="none" title="Clear selection" aria-label="Clear selection">${icon('x')}</button><b>${n} selected</b><button class="plain sm" data-a="all">${all ? 'Clear' : 'Select all'}</button><span class="grow"></span>
-      <button class="sm" data-a="fav">${icon('star')}Favorite</button><button class="sm" data-a="cat">${icon('tag')}Category</button><button class="sm" data-a="proj">${icon('layers')}Edit together</button>
-      <button class="sm bad" data-a="del">${icon('trash')}Delete</button><span class="join"><button class="sm primary" data-a="up">${icon('upload')}${uploadLabel(n)}</button><button class="sm primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span>`;
+      <button class="sm" title="Favorite" data-a="fav">${icon('star')}<span class="lbl">Favorite</span></button><button class="sm" title="Category" data-a="cat">${icon('tag')}<span class="lbl">Category</span></button><button class="sm" title="Friends" data-a="tag">${icon('friends')}<span class="lbl">Friends</span></button><button class="sm" title="Edit together" data-a="proj">${icon('layers')}<span class="lbl">Edit together</span></button>
+      <button class="sm bad" title="Delete" data-a="del">${icon('trash')}<span class="lbl">Delete</span></button><span class="join"><button class="sm primary" data-a="up">${icon('upload')}${uploadLabel(n)}</button><button class="sm primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span>`;
   } else {
     b.innerHTML = `<button class="plain sm" data-a="sort">${SORTS[l.sort]}${icon('down')}</button><button class="plain sm" data-a="group">${GROUPS[l.group]}${icon('down')}</button><span class="grow"></span>
       <button class="plain sm" data-a="import">${icon('plus')}Import videos</button><button class="plain sm" data-a="folder">${icon('folder')}Open folder</button>
@@ -229,6 +235,7 @@ $('#bar1').onclick = async e => {
     case 'all': { const v = visible(); if (picked.size === v.length) picked.clear(); else v.forEach(c => picked.add(c.name)); return renderClips(); }
     case 'fav': { const on = !names.every(n => clip(n).favorite); await call('favorite', {names, on}); return refresh(); }
     case 'cat': return categoryMenu(b, names);
+    case 'tag': return tagDialog(names);
     case 'proj': return editTogether(names);
     case 'del': return deleteClips(names);
     case 'up': picked.clear(); renderClips(); return share(names);
@@ -262,11 +269,11 @@ function card(c) {
   const j = jobs.find(j => j.clip === c.name && !j.over), up = [...new Set(c.uploads.map(u => u.target))];
   return `<div class="card ${picked.has(c.name) ? 'sel' : ''}" data-n="${esc(c.name)}" role="button" tabindex="0" draggable="true" aria-label="${esc(bare(c.name))}">
     <div class="th"><img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy" onerror="this.remove()">
-      <span class="len">${clock(c.duration)}</span><div class="marks">${c.edited ? '<span class="mk">Edited</span>' : ''}${c.hdr ? '<span class="mk">HDR</span>' : ''}${up.map(t => `<span class="mk">${SITES[t]}</span>`).join('')}</div>
+      <span class="len">${clock(c.duration)}</span><div class="marks">${c.edited ? '<span class="mk">Edited</span>' : ''}${up.map(t => `<span class="mk">${SITES[t]}</span>`).join('')}</div>
       <button class="pick" tabindex="-1" aria-label="Select">${icon('check')}</button><button class="fav ${c.favorite ? 'on' : ''}" tabindex="-1" aria-label="Favorite" title="Favorite">${icon('star')}</button>
       ${j ? `<div class="busy" data-job="${j.id}"><span>${esc(stage(j))}</span><div class="bar"><i style="width:${j.progress * 100}%"></i></div></div>` : ''}</div>
     <div class="inf"><b class="cut">${esc(bare(c.name))}</b><small class="cut">${[c.game, when(c.modified), lines(c), size(c.size)].filter(Boolean).map(esc).join(', ')}</small>
-      ${c.categories.length ? `<div class="chips">${c.categories.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</div>` : ''}</div></div>`;
+      ${c.categories.length + c.tagged.length ? `<div class="chips">${c.categories.map(x => `<span class="chip">${esc(x)}</span>`).join('')}${c.tagged.map(t => `<span class="chip who">${icon('friends')}${esc(t.name)}</span>`).join('')}</div>` : ''}</div></div>`;
 }
 /** Clips saved by one key press on two monitors stay together. */
 function cards(list) {
@@ -277,11 +284,21 @@ function cards(list) {
     if (mates.length > 1) { mates.forEach(m => seen.add(m.name)); h += `<div class="pair"><header>${icon('monitor')}Recorded together on ${mates.length} monitors</header>${mates.map(card).join('')}</div>`; }
     else h += card(c);
   }
-  return `<div class="cards">${h}</div>`;
+  return h;
 }
+/** How many columns fit, and how many a list needs (clips from two monitors take two). */
+function columns(box) { const cs = getComputedStyle(box), gap = parseFloat(cs.rowGap) || 20, w = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); return Math.max(1, Math.floor((w + gap) / (Theme.layout.card + gap))); }
+/** Groups side by side where they fit, so a day with two clips doesn't leave the rest of the row empty. */
+function pack(groups, fit) {
+  if (Theme.layout.view === 'list') return groups.map(([k, v]) => (k ? `<h2 class="gh">${esc(k)}<span>${plural(v.length, 'clip')}</span></h2>` : '') + `<div class="cards">${cards(v)}</div>`).join('');
+  const n = Math.min(fit, groups.reduce((a, g) => a + g[1].length, 0));
+  return `<div class="pack" style="--cols:${n}">${groups.map(([k, v]) => `<section class="grp" style="--n:${Math.min(n, v.length)}">${k ? `<h2 class="gh cut">${esc(k)}<span>${plural(v.length, 'clip')}</span></h2>` : ''}${cards(v)}</section>`).join('')}</div>`;
+}
+let fitNow = 0;
+new ResizeObserver(() => { if (view === 'library' && columns($('#clips')) !== fitNow) renderClips(); }).observe($('#clips'));
 function renderClips() {
   const list = visible(), l = Theme.layout, box = $('#clips');
-  $('#vTitle').textContent = filter.value || FILTERS[filter.kind][0];
+  $('#vTitle').textContent = filter.label || filter.value || FILTERS[filter.kind][0]; fitNow = columns(box);
   $('#vCount').textContent = list.length ? `${list.length}, ${size(list.reduce((a, c) => a + c.size, 0))}` : '';
   renderBar();
   box.classList.toggle('picking', picked.size > 0); box.classList.toggle('rows', l.view === 'list');
@@ -291,9 +308,9 @@ function renderClips() {
     return;
   }
   const key = l.group === 'game' ? c => c.game || 'Desktop and other' : l.group === 'day' && ['new', 'old'].includes(l.sort) ? c => dayName(c.modified) : null;
-  if (!key) { box.innerHTML = cards(list); return; }
+  if (!key) { box.innerHTML = pack([['', list]], fitNow); return; }
   const g = new Map(); for (const c of list) { const k = key(c); g.has(k) ? g.get(k).push(c) : g.set(k, [c]); }
-  box.innerHTML = [...g].map(([k, v]) => `<h2 class="gh">${esc(k)}<span>${plural(v.length, 'clip')}</span></h2>${cards(v)}`).join('');
+  box.innerHTML = pack([...g], fitNow);
 }
 $('#clips').onclick = async e => {
   const c = e.target.closest('.card'); if (!c) return; const n = c.dataset.n;
@@ -307,7 +324,7 @@ $('#clips').oncontextmenu = e => {
   const c = e.target.closest('.card'); if (!c) return; e.preventDefault();
   const names = picked.has(c.dataset.n) ? [...picked] : [c.dataset.n], one = names.length === 1 && clip(names[0]);
   menu(e, [one && {text: 'Open', icon: 'play', run: () => openViewer(one.name)}, one && {text: 'Edit', icon: 'edit', run: () => openEditor({clip: one.name})}, !one && {text: 'Edit together', icon: 'layers', run: () => editTogether(names)},
-    {text: uploadLabel(names.length), icon: 'upload', run: () => share(names)}, {text: 'Category', icon: 'tag', run: () => setTimeout(() => categoryMenu({clientX: e.clientX, clientY: e.clientY}, names))}, one && {text: 'Rename', icon: 'edit', run: () => renameClip(one.name)},
+    {text: uploadLabel(names.length), icon: 'upload', run: () => share(names)}, {text: 'Category', icon: 'tag', run: () => setTimeout(() => categoryMenu({clientX: e.clientX, clientY: e.clientY}, names))}, {text: 'Tag friends', icon: 'friends', run: () => tagDialog(names)}, one && {text: 'Rename', icon: 'edit', run: () => renameClip(one.name)},
     one && {text: 'Show in folder', icon: 'folder', run: () => call('showInFolder', {name: one.name}).catch(fail)}, '-', {text: 'Delete', icon: 'trash', bad: true, run: () => deleteClips(names)}]);
 };
 $('#clips').addEventListener('dragstart', e => { const c = e.target.closest('.card'); if (c) e.dataTransfer.setData('text/x-rewind', JSON.stringify(picked.has(c.dataset.n) ? [...picked] : [c.dataset.n])); });
@@ -320,7 +337,7 @@ async function renameClip(n) {
 let vw = null; // {name, tab, video, comments}
 const vEl = $('#viewer');
 function stopVideo() { const v = vEl.querySelector('video'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); } }
-function closeViewer() { if (vw) { stopVideo(); vEl.innerHTML = ''; vw = null; } }
+function closeViewer() { if (vw) { closeSound(); stopVideo(); vEl.innerHTML = ''; vw = null; } }
 async function openViewer(name, at = 0) {
   const c = clip(name); if (!c) return;
   const tab = vw?.tab || 'info'; if (vw) stopVideo();
@@ -331,17 +348,17 @@ async function openViewer(name, at = 0) {
       ${mates.length > 1 ? `<div class="seg">${mates.map(m => `<button data-mate="${esc(m.name)}" class="${m.name === name ? 'on' : ''}">Monitor ${m.monitor}</button>`).join('')}</div>` : ''}<span class="grow"></span>
       <button class="sq plain ${c.favorite ? 'on' : ''}" data-a="fav" title="Favorite" aria-label="Favorite">${icon('star')}</button><button data-a="cat">${icon('tag')}<span class="lbl">Category</span></button><button class="bad sq" data-a="del" title="Delete" aria-label="Delete">${icon('trash')}</button>
       <button data-a="edit">${icon('edit')}Edit</button><span class="join"><button class="primary" data-a="up">${icon('upload')}${uploadLabel(1)}</button><button class="primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span></div>
-    <div class="body"><div class="screen"><video controls autoplay playsinline controlslist="nodownload noremoteplayback" disablepictureinpicture></video><div class="busy hidden"><span>Getting the HDR clip ready to play</span><div class="bar"><i></i></div></div></div>
-      <div class="side"><div class="tabs"><button data-t="info">Details</button><button data-t="com">Comments</button></div><div class="pane"></div></div></div>`;
+    <div class="body"><div class="screen"><video controls autoplay playsinline controlslist="nodownload noremoteplayback" disablepictureinpicture></video><div class="busy hidden"><span>Getting this video ready to play</span><div class="bar"><i></i></div></div></div>
+      <div class="side"><section class="snd"></section><div class="tabs"><button data-t="info">Details</button><button data-t="com">Comments</button></div><div class="pane"></div></div></div>`;
   renderPane();
-  const v = vEl.querySelector('video');
+  const v = vEl.querySelector('video'); closeSound();
   let src = 'clip/' + enc(name);
-  if (c.hdr) {
+  if (c.convert) {
     const b = vEl.querySelector('.screen .busy'); b.classList.remove('hidden');
     try { const p = await call('prepare', {name}, p => { const i = b.querySelector('i'); if (i) i.style.width = p * 100 + '%'; }); src = p.video.split('/').map(enc).join('/'); } catch (e) { return fail(e); }
     if (vw?.name !== name) return; b.classList.add('hidden');
   }
-  v.src = '/' + src; if (at) v.currentTime = at;
+  v.src = '/' + src; if (at) v.currentTime = at; openSound(c, v);
 }
 function viewerChanged() {
   if (!vw) return; const c = clip(vw.name); if (!c) return show('library');
@@ -351,7 +368,8 @@ function renderPane() {
   const c = clip(vw.name), p = vEl.querySelector('.pane'); if (!c || !p) return;
   for (const b of vEl.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.t === vw.tab);
   if (vw.tab === 'com') return renderComments(p, c);
-  p.innerHTML = `<h3>This clip</h3><dl class="facts">${[['Recorded', new Date(c.modified).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})], ['Game', c.game || 'Desktop'], ['Length', clock(c.duration)], ['Picture', c.width ? `${c.width} × ${c.height}${c.hdr ? ', HDR' : ''}` : ''], ['Frame rate', c.fps ? c.fps + ' fps' : ''], ['Sound tracks', c.tracks], ['Size', size(c.size)], ['Categories', c.categories.join(', ')]].filter(x => x[1]).map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
+  p.innerHTML = `<h3>Friends in it</h3><div class="tagged">${c.tagged.map(t => `<span class="chip">${esc(t.name)}<button data-untag="${esc(t.id)}" title="Remove" aria-label="Remove ${esc(t.name)}">${icon('x')}</button></span>`).join('')}<button class="sm" data-a="tag">${icon('friends')}Tag friends</button></div>
+    <h3>This clip</h3><dl class="facts">${[['Recorded', new Date(c.modified).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})], ['Game', c.game || 'Desktop'], ['Length', clock(c.duration)], ['Picture', c.width ? `${c.width} × ${c.height}` : ''], ['Frame rate', c.fps ? c.fps + ' fps' : ''], ['Sound tracks', c.tracks], ['Size', size(c.size)], ['Categories', c.categories.join(', ')]].filter(x => x[1]).map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
     <p style="margin:12px 0 0"><button class="sm" data-a="folder">${icon('folder')}Show in folder</button></p>
     <h3>Shared</h3>${c.uploads.map(u => `<div class="up"><div class="grow"><b>${SITES[u.target]}</b><div class="small muted cut">${esc(u.url)}</div></div><button class="sm sq plain" data-copy="${esc(u.url)}" title="Copy link" aria-label="Copy link">${icon('copy')}</button><button class="sm sq plain" data-open="${esc(u.url)}" title="Open" aria-label="Open">${icon('external')}</button></div>`).reverse().join('') || '<p class="muted small" style="margin:0">Only on this PC so far.</p>'}`;
 }
@@ -373,6 +391,7 @@ vEl.onclick = async e => {
   const b = e.target.closest('button'); if (!b || !vw) return; const n = vw.name;
   if (b.dataset.mate) return b.dataset.mate !== n && openViewer(b.dataset.mate, vEl.querySelector('video').currentTime);
   if (b.dataset.t) { vw.tab = b.dataset.t; return renderPane(); }
+  if (b.dataset.untag) { b.disabled = true; return tag([n], clip(n).tagged.find(t => t.id === b.dataset.untag), false); }
   if (b.dataset.copy) { call('copyText', {text: b.dataset.copy}); return say('Link copied'); }
   if (b.dataset.open) return call('openUrl', {url: b.dataset.open}).catch(fail);
   if (b.dataset.more) { b.disabled = true; return renderComments(vEl.querySelector('.pane'), clip(n), b.dataset.more); }
@@ -381,7 +400,8 @@ vEl.onclick = async e => {
     case 'fav': await call('favorite', {names: [n], on: !clip(n).favorite}); return refresh();
     case 'cat': return categoryMenu(b, [n]);
     case 'del': return deleteClips([n]);
-    case 'edit': return openEditor({clip: n});
+    case 'tag': return tagDialog([n]);
+    case 'edit': await saveSound(); return openEditor({clip: n});
     case 'up': return share([n]);
     case 'medal': return share([n], 'medal');
     case 'upm': return shareMenu(b, [n]);
@@ -420,6 +440,7 @@ async function editTogether(names) {
 
 // ================= sharing =================
 async function share(names, target, extra = {}) {
+  await saveSound();
   const t = target || S?.config.upload_target || 'medal';
   if (t === 'youtube' && extra.title === undefined) return youtubeDialog(names);
   try { await call('share', {names, target: t, ...extra}); } catch (e) { fail(e); }

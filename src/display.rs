@@ -1,7 +1,5 @@
-//! The connected monitors: size, rotation, refresh rate, and whether Windows HDR is
-//! on for each one (with the brightness numbers needed to convert HDR correctly).
+//! The connected monitors: name, size, rotation and refresh rate.
 
-use windows::core::Interface;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -27,12 +25,6 @@ pub struct Display {
     pub rotated: bool,
     pub hz: u32,
     pub primary: bool,
-    pub hdr_supported: bool,
-    /// Windows HDR is on for this monitor right now.
-    pub hdr: bool,
-    /// Brightness of plain white in SDR apps while HDR is on (nits).
-    pub white_nits: f32,
-    pub peak_nits: f32,
 }
 
 impl Display {
@@ -45,15 +37,8 @@ fn wstr(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
 }
 
-struct PathInfo {
-    device: String,
-    name: String,
-    hdr_supported: bool,
-    white_nits: f32,
-}
-
-/// What Windows' display settings say about each active monitor.
-fn path_infos() -> Vec<PathInfo> {
+/// The name each active monitor gives itself, by device.
+fn names() -> Vec<(String, String)> {
     let mut out = Vec::new();
     unsafe {
         let (mut np, mut nm) = (0u32, 0u32);
@@ -74,18 +59,13 @@ fn path_infos() -> Vec<PathInfo> {
             if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
                 continue;
             }
-            let header = |t, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: t, size: size as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
             let mut tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-            tgt.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>());
+            tgt.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tgt.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+            tgt.header.adapterId = p.targetInfo.adapterId;
+            tgt.header.id = p.targetInfo.id;
             let name = if DisplayConfigGetDeviceInfo(&mut tgt.header) == 0 { wstr(&tgt.monitorFriendlyDeviceName) } else { String::new() };
-            let mut col = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
-            col.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>());
-            let hdr_supported = DisplayConfigGetDeviceInfo(&mut col.header) == 0 && col.Anonymous.value & 1 != 0;
-            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
-            white.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>());
-            // The value is in thousandths of 80 nits.
-            let white_nits = if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel > 0 { white.SDRWhiteLevel as f32 / 1000.0 * 80.0 } else { 200.0 };
-            out.push(PathInfo { device: wstr(&src.viewGdiDeviceName), name, hdr_supported, white_nits });
+            out.push((wstr(&src.viewGdiDeviceName), name));
         }
     }
     out
@@ -93,7 +73,7 @@ fn path_infos() -> Vec<PathInfo> {
 
 /// Every monitor on the desktop, the first graphics card's first (FFmpeg's order).
 pub fn list() -> Vec<Display> {
-    let infos = path_infos();
+    let names = names();
     let mut out: Vec<Display> = Vec::new();
     unsafe {
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
@@ -105,19 +85,13 @@ pub fn list() -> Vec<Display> {
                     if d.AttachedToDesktop.as_bool() {
                         let r = d.DesktopCoordinates;
                         let device = wstr(&d.DeviceName);
-                        let (mut hdr, mut peak) = (false, 0.0);
-                        if let Ok(d1) = output.cast::<IDXGIOutput6>().and_then(|o6| o6.GetDesc1()) {
-                            hdr = d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-                            peak = d1.MaxLuminance;
-                        }
                         let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
                         let hz = if EnumDisplaySettingsW(windows::core::PCWSTR(d.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 60 };
-                        let info = infos.iter().find(|i| i.device == device);
                         out.push(Display {
                             index: out.len() as u32,
                             adapter: a,
                             output: o,
-                            name: info.map(|i| i.name.clone()).unwrap_or_default(),
+                            name: names.iter().find(|(d, _)| *d == device).map(|(_, n)| n.clone()).unwrap_or_default(),
                             device,
                             w: (r.right - r.left) as u32,
                             h: (r.bottom - r.top) as u32,
@@ -126,10 +100,6 @@ pub fn list() -> Vec<Display> {
                             rotated: d.Rotation != DXGI_MODE_ROTATION_IDENTITY && d.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED,
                             hz,
                             primary: r.left == 0 && r.top == 0,
-                            hdr_supported: info.map(|i| i.hdr_supported).unwrap_or(false) || hdr,
-                            hdr,
-                            white_nits: info.map(|i| i.white_nits).unwrap_or(200.0),
-                            peak_nits: if peak > 80.0 { peak } else { 1000.0 },
                         });
                     }
                 }
@@ -141,8 +111,7 @@ pub fn list() -> Vec<Display> {
     out
 }
 
-/// Notices when monitors change: HDR switched on or off, another resolution, the SDR
-/// brightness slider, a monitor plugged in. Cheap enough to ask every couple of seconds.
+/// Notices when monitors change: another resolution, a monitor plugged in. Cheap enough to ask every couple of seconds.
 pub struct Watch {
     factory: Option<IDXGIFactory1>,
     last: Vec<Display>,
@@ -158,13 +127,6 @@ impl Watch {
             if self.factory.as_ref().is_none_or(|f| !f.IsCurrent().as_bool()) {
                 self.factory = CreateDXGIFactory1().ok();
                 self.last = list();
-            } else if self.last.iter().any(|d| d.hdr) {
-                let infos = path_infos();
-                for d in &mut self.last {
-                    if let Some(i) = infos.iter().find(|i| i.device == d.device) {
-                        d.white_nits = i.white_nits;
-                    }
-                }
             }
         }
         &self.last

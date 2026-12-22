@@ -232,7 +232,7 @@ pub fn run(app: Arc<App>, proxy: EventLoopProxy<UserEvent>) {
                 let mut note = done.note;
                 if cancel.is_set() {
                     note = "It had already finished before it could be cancelled".into();
-                } else if copied {
+                } else if copied && note.is_empty() {
                     note = "Link copied".into();
                 }
                 let place = site(&req.target);
@@ -285,10 +285,12 @@ fn one(app: &App, id: u64, req: &Request, title: &str, cancel: &Cancel) -> Resul
         "medal" | "streamable" | "youtube" | "export" | "library" => {}
         _ => bail!("pick where to upload in Settings → Sharing and accounts"),
     }
-    let (project, clip, game) = match &req.source {
-        Source::Clip(n) => (render::clip_project(&app.lib, n)?, Some(n.clone()), app.lib.meta(n).game),
-        Source::Project(p) => (app.lib.project(p)?.edit, None, None),
+    let (project, clip, meta) = match &req.source {
+        Source::Clip(n) => (render::clip_project(&app.lib, n)?, Some(n.clone()), app.lib.meta(n)),
+        Source::Project(p) => (app.lib.project(p)?.edit, None, Default::default()),
     };
+    let game = meta.game;
+    let tagged: Vec<String> = meta.tagged.into_iter().map(|f| f.id).collect();
     if let Some(n) = &clip {
         app.lib.touch(n);
     }
@@ -349,7 +351,7 @@ fn one(app: &App, id: u64, req: &Request, title: &str, cancel: &Cancel) -> Resul
     up(0, 1);
     let public = if req.privacy.is_empty() { cfg.medal_public } else { req.privacy == "public" };
     let done = match req.target.as_str() {
-        "medal" => upload::medal_upload(&tmp.0, title, &req.description, game.as_deref(), length, public, &cfg.client_id, cancel, &up)?,
+        "medal" => upload::medal_upload(&tmp.0, title, &req.description, game.as_deref(), length, public, &tagged, &cfg.client_id, cancel, &up)?,
         "streamable" => upload::streamable_upload(&tmp.0, title, cancel, &up)?,
         _ => {
             let privacy = if req.privacy.is_empty() { &cfg.youtube_privacy } else { &req.privacy };
@@ -359,5 +361,5 @@ fn one(app: &App, id: u64, req: &Request, title: &str, cancel: &Cancel) -> Resul
     if let Some(n) = &clip {
         app.lib.add_upload(n, &req.target, &done.url, &done.id);
     }
-    Ok(Done { url: done.url, ..Default::default() })
+    Ok(Done { url: done.url, note: done.note })
 }

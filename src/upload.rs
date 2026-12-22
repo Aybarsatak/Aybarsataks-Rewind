@@ -14,7 +14,13 @@ use std::time::Duration;
 use crate::render::Cancel;
 use crate::util;
 
-const MEDAL_API: &str = "https://api-v2.medal.tv";
+/// Medal's address. A test copy (REWIND_PROFILE) can use a stand-in server.
+fn medal_api() -> String {
+    match (std::env::var("REWIND_PROFILE"), std::env::var("REWIND_TEST_MEDAL")) {
+        (Ok(_), Ok(t)) if t.starts_with("http://127.0.0.1:") => t,
+        _ => "https://api-v2.medal.tv".into(),
+    }
+}
 /// Medal's catch-all, non-game category (used when the game isn't known to Medal).
 const MEDAL_DEFAULT_CATEGORY: &str = "3_6Tqqmcd";
 pub const USER_AGENT: &str = concat!("Rewind/", env!("CARGO_PKG_VERSION"));
@@ -157,6 +163,8 @@ pub fn send_resumable(session: &str, auth: Option<&str>, file: &Path, cancel: &C
 pub struct Uploaded {
     pub url: String,
     pub id: String,
+    /// Something the user should know about it.
+    pub note: String,
 }
 
 pub fn read_json(mut r: ureq::http::Response<ureq::Body>) -> (u16, Value) {
@@ -199,7 +207,7 @@ pub fn medal_sign_out() {
 
 fn medal_post(agent: &ureq::Agent, path: &str, client_id: &str, auth: Option<(&str, &str)>, body: &Value) -> Result<(u16, Value)> {
     let mut req = agent
-        .post(format!("{MEDAL_API}{path}"))
+        .post(format!("{}{path}", medal_api()))
         .header("accept", "application/json")
         .header("content-type", "application/json")
         .header("X-Medal-Client-ID", client_id);
@@ -270,7 +278,7 @@ impl Medal {
     fn get(&self, path: &str) -> Result<(u16, Value)> {
         let r = self
             .agent
-            .get(format!("{MEDAL_API}{path}"))
+            .get(format!("{}{path}", medal_api()))
             .header("accept", "application/json")
             .header("X-Medal-Client-ID", &self.client_id)
             .header("x-authentication", format!("{},{}", self.user_id, self.key))
@@ -306,7 +314,7 @@ impl Medal {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn upload(&self, file: &Path, title: &str, description: &str, game: Option<&str>, duration: f64, public: bool, cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<Uploaded> {
+    fn upload(&self, file: &Path, title: &str, description: &str, game: Option<&str>, duration: f64, public: bool, tagged: &[String], cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<Uploaded> {
         let size = std::fs::metadata(file)?.len();
         let (category, slug, risk) = match game.and_then(|g| self.find_game(g)) {
             Some((id, slug)) => (id, slug, 0),
@@ -316,31 +324,39 @@ impl Medal {
         cancel.check()?;
 
         // 1. Create the clip on Medal.
-        let (st, content) = self.post(
-            "/users/@me/content",
-            &json!({
-                "categoryId": category,
-                "videoLengthSeconds": duration,
-                "localContentUrl": file.to_string_lossy(),
-                "contentTitle": title,
-                "contentDescription": description,
-                // A recorded clip. (21 would be "uploaded file", which Medal shows as an external one.)
-                "contentType": 15,
-                "clientId": self.client_id,
-                "tags": [],
-                "userSaved": 0,
-                "risk": risk,
-                "metadata": {},
-                "layers": [],
-                "privacy": 3,
-            }),
-        )?;
+        let mut body = json!({
+            "categoryId": category,
+            "videoLengthSeconds": duration,
+            "localContentUrl": file.to_string_lossy(),
+            "contentTitle": title,
+            "contentDescription": description,
+            // A recorded clip. (21 would be "uploaded file", which Medal shows as an external one.)
+            "contentType": 15,
+            "clientId": self.client_id,
+            "tags": [],
+            "userSaved": 0,
+            "risk": risk,
+            "metadata": {},
+            "layers": [],
+            "privacy": 3,
+        });
+        if !tagged.is_empty() {
+            body["userTags"] = json!(tagged);
+        }
+        let (mut st, mut content) = self.post("/users/@me/content", &body)?;
+        let mut note = String::new();
+        if st == 400 && !tagged.is_empty() {
+            // Someone in it can't be tagged (any more): the clip still goes up.
+            body.as_object_mut().unwrap().remove("userTags");
+            (st, content) = self.post("/users/@me/content", &body)?;
+            note = "Uploaded, but Medal didn't accept the tagged friends".into();
+        }
         if st >= 400 {
             return Err(api_error("creating the clip on Medal", st, &content));
         }
         let content_id = content["contentId"].as_str().map(String::from).or(content["contentId"].as_i64().map(|n| n.to_string())).ok_or_else(|| anyhow!("Medal didn't return a clip id"))?;
         let delete = || {
-            let _ = self.agent.delete(format!("{MEDAL_API}/content/{content_id}")).header("X-Medal-Client-ID", &self.client_id).header("x-authentication", format!("{},{}", self.user_id, self.key)).call();
+            let _ = self.agent.delete(format!("{}/content/{content_id}", medal_api())).header("X-Medal-Client-ID", &self.client_id).header("x-authentication", format!("{},{}", self.user_id, self.key)).call();
         };
         let result = (|| -> Result<()> {
             // 2. Ask where to put the file.
@@ -401,7 +417,24 @@ impl Medal {
             Some(s) => format!("https://medal.tv/games/{s}/clips/{content_id}"),
             None => format!("https://medal.tv/clips/{content_id}"),
         };
-        Ok(Uploaded { url, id: content_id })
+        Ok(Uploaded { url, id: content_id, note })
+    }
+
+    /// Tag a friend in a clip that's on Medal already, or take the tag off.
+    fn tag(&self, content_id: &str, user: &str, on: bool) -> Result<()> {
+        let url = format!("{}/content/{content_id}/userTags/{user}", medal_api());
+        let auth = format!("{},{}", self.user_id, self.key);
+        let r = if on {
+            self.agent.put(url).header("content-type", "application/json").header("X-Medal-Client-ID", &self.client_id).header("x-authentication", auth).send(b"{}")
+        } else {
+            self.agent.delete(url).header("X-Medal-Client-ID", &self.client_id).header("x-authentication", auth).call()
+        };
+        let (st, v) = read_json(r.context("couldn't reach Medal")?);
+        match st {
+            0..=399 => Ok(()),
+            404 if !on => Ok(()), // it wasn't tagged
+            _ => Err(api_error(if on { "tagging on Medal" } else { "removing the tag on Medal" }, st, &v)),
+        }
     }
 
     fn comments(&self, content_id: &str, after: Option<&str>) -> Result<Value> {
@@ -446,9 +479,54 @@ fn parse_comments(v: &Value) -> Option<Value> {
     Some(json!({ "comments": out, "next": next }))
 }
 
+/// Medal's answer about friends in Rewind's own simple form: people who follow each
+/// other, whoever is playing or online first. None if it isn't such a list.
+fn parse_friends(v: &Value) -> Option<Value> {
+    let list = v["items"].as_array().or(v.as_array())?;
+    if !list.is_empty() && list.iter().all(|u| u["isFollowing"].is_null()) {
+        return None;
+    }
+    let mut out: Vec<(u8, String, Value)> = Vec::new();
+    for u in list.iter().filter(|u| u["isFollowing"] == true && u["isFollowedBy"] == true) {
+        let id = u["userId"].as_str().map(String::from).or(u["userId"].as_i64().map(|n| n.to_string())).unwrap_or_default();
+        if !plain_id(&id) {
+            continue;
+        }
+        let name = ["userName", "displayName"].iter().find_map(|k| u[*k].as_str()).filter(|n| !n.is_empty()).unwrap_or("Someone").to_string();
+        let game = u["activeGameState"]["contexts"].as_array().into_iter().flatten().find_map(|c| c["name"].as_str()).filter(|g| !g.is_empty() && u["publicSessions"] != false);
+        let online = game.is_some() || !matches!(u["state"]["state"].as_str().unwrap_or("offline"), "" | "offline" | "invisible");
+        let picture = u["thumbnail"].as_str().filter(|p| p.starts_with("https://")).unwrap_or("");
+        let rank = if game.is_some() { 0 } else if online { 1 } else { 2 };
+        out.push((rank, name.to_lowercase(), json!({ "id": id, "name": name, "picture": picture, "online": online, "game": game })));
+    }
+    out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Some(out.into_iter().map(|f| f.2).collect())
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The user's friends on Medal, with who's online.
+pub fn medal_friends(client_id: &str) -> Result<Value> {
+    let (st, v) = Medal::load(client_id)?.get("/users/@me/friendlies?limit=100&include=user_state,user_active_game_state,user_follow_status,user_icon")?;
+    if st >= 400 {
+        return Err(api_error("reading your Medal friends", st, &v));
+    }
+    parse_friends(&v).ok_or_else(|| anyhow!("Medal's answer has a form Rewind doesn't know, so your friends can't be shown here"))
+}
+
+/// Tag a friend in a clip that's on Medal, or take the tag off.
+pub fn medal_tag(content_id: &str, user: &str, on: bool, client_id: &str) -> Result<()> {
+    if !plain_id(content_id) || !plain_id(user) {
+        bail!("this upload has no Medal clip id");
+    }
+    Medal::load(client_id)?.tag(content_id, user, on)
+}
+
 /// The comments of a clip uploaded to Medal, newest first.
 pub fn medal_comments(content_id: &str, after: Option<&str>, client_id: &str) -> Result<Value> {
-    if content_id.is_empty() || !content_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if !plain_id(content_id) {
         bail!("this upload has no Medal clip id");
     }
     Medal::load(client_id)?.comments(content_id, after)
@@ -462,11 +540,12 @@ pub fn medal_upload(
     game: Option<&str>,
     duration: f64,
     public: bool,
+    tagged: &[String],
     client_id: &str,
     cancel: &Cancel,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Uploaded> {
-    Medal::load(client_id)?.upload(file, title, description, game, duration, public, cancel, progress)
+    Medal::load(client_id)?.upload(file, title, description, game, duration, public, tagged, cancel, progress)
 }
 
 fn crc32c_file(path: &Path) -> Result<u32> {
@@ -540,7 +619,7 @@ pub fn streamable_upload(file: &Path, title: &str, cancel: &Cancel, progress: &d
         return Err(api_error("Streamable upload", st, &v));
     }
     let code = v["shortcode"].as_str().ok_or_else(|| anyhow!("Streamable didn't return a link"))?;
-    Ok(Uploaded { url: format!("https://streamable.com/{code}"), id: code.into() })
+    Ok(Uploaded { url: format!("https://streamable.com/{code}"), id: code.into(), note: String::new() })
 }
 
 #[cfg(test)]
@@ -658,5 +737,21 @@ mod tests {
         assert_eq!(parse_comments(&json!({ "items": [] })).unwrap()["comments"], json!([]));
         assert!(parse_comments(&json!({ "items": [{ "weird": 1 }] })).is_none());
         assert!(parse_comments(&json!({ "error": "x" })).is_none());
+    }
+
+    #[test]
+    fn friends() {
+        let v = json!({ "items": [
+            { "userId": "1", "userName": "Zoe", "isFollowing": true, "isFollowedBy": true, "state": { "state": "offline" }, "thumbnail": "http://x/y.png" },
+            { "userId": 2, "userName": "Ben", "isFollowing": true, "isFollowedBy": true, "state": { "state": "online" }, "thumbnail": "https://cdn.medal.tv/a.png" },
+            { "userId": "3", "userName": "Ana", "isFollowing": true, "isFollowedBy": true, "activeGameState": { "contexts": [{ "name": "Roblox" }] } },
+            { "userId": "4", "userName": "Hid", "isFollowing": true, "isFollowedBy": true, "publicSessions": false, "state": { "state": "online" }, "activeGameState": { "contexts": [{ "name": "Secret" }] } },
+            { "userId": "5", "userName": "Suggested", "isFollowing": false, "isFollowedBy": true },
+            { "userId": "../6", "userName": "Bad", "isFollowing": true, "isFollowedBy": true } ] });
+        let f = parse_friends(&v).unwrap();
+        let brief: Vec<String> = f.as_array().unwrap().iter().map(|f| format!("{} {} {} {} {}", f["id"].as_str().unwrap(), f["name"].as_str().unwrap(), f["online"], f["game"], f["picture"].as_str().unwrap())).collect();
+        assert_eq!(brief, ["3 Ana true \"Roblox\" ", "2 Ben true null https://cdn.medal.tv/a.png", "4 Hid true null ", "1 Zoe false null "]);
+        assert_eq!(parse_friends(&json!({ "items": [] })), Some(json!([])));
+        assert!(parse_friends(&json!({ "error": 1 })).is_none() && parse_friends(&json!({ "items": [{ "userId": "1" }] })).is_none());
     }
 }

@@ -14,6 +14,7 @@ let medalChallenge = null, archive = null, listening = '', paneSec = 'recording'
 async function loadSettings() {
   try { S = await call('getSettings'); } catch (e) { return fail(e); }
   if (view === 'settings') renderSettings(); if (view === 'library') renderBar();
+  if (!S.medal !== !friends || !S.medal) loadFriends(true);
 }
 async function save(config, quiet) {
   try {
@@ -22,18 +23,18 @@ async function save(config, quiet) {
   } catch (e) { fail(e); }
   if (view === 'settings') renderSettings();
 }
-function goSection(id) { paneSec = id; const e = $('#s-' + id); if (e) { $('.setb').scrollTop = e.offsetTop - $('.setb').offsetTop; markSection(); } }
+function goSection(id) { paneSec = id; const e = $('#s-' + id), b = $('.set'); if (e) { b.scrollTop = e.offsetTop - b.offsetTop - 14; markSection(); } }
 function markSection() {
-  const b = $('.setb'); if (!b) return; let cur = SECTIONS[0][0];
+  const b = $('.set'); if (!b) return; let cur = SECTIONS[0][0];
   for (const [id] of SECTIONS) if ($('#s-' + id).offsetTop - b.offsetTop <= b.scrollTop + 60) cur = id;
   paneSec = cur; for (const n of $$('.set nav .nv')) n.classList.toggle('on', n.dataset.s === cur);
 }
 
 function renderSettings() {
-  const box = $('#settings'), c = S.config, keep = $('.setb')?.scrollTop, focus = document.activeElement?.id;
+  const box = $('#settings'), c = S.config, keep = $('.set')?.scrollTop, focus = document.activeElement?.id;
   const mons = S.monitors.length ? S.monitors : [{index: 0, label: 'Monitor 1', w: 0, h: 0, sizes: []}], mon = i => mons.find(m => m.index === i) || mons[0], M = mon(c.monitor), M2 = mon(c.monitor2);
   const ri = [480, 720, 1080, 1440].indexOf(c.resolution), sizeOf = m => m.sizes[ri] ? `${m.sizes[ri][0]} × ${m.sizes[ri][1]}` : '', capped = m => m.w && Math.min(m.w, m.h) < c.resolution;
-  const used = c.dual && mons.length > 1 ? [M, M2] : [M], hdrOn = mons.filter(m => m.hdr);
+  const used = c.dual && mons.length > 1 ? [M, M2] : [M];
   box.innerHTML = `<div class="top"><h1>Settings</h1></div><div class="set"><nav aria-label="Settings sections">${SECTIONS.map(([id, l, i]) => `<button class="nv" data-s="${id}">${icon(i)}<span>${l}</span></button>`).join('')}</nav><div class="setb">
 
   <section class="sec" id="s-recording"><h2>Recording</h2>
@@ -43,9 +44,8 @@ function renderSettings() {
     ${row('Detail', 'More detail means bigger files', seg('quality', [[18, 'Best'], [21, 'High'], [25, 'Balanced'], [29, 'Small files']], c.quality))}
     ${row('Frame rate', '', seg('fps', [[30, '30 fps'], [60, '60 fps']], c.fps))}
     ${row('Monitor', 'Sound is recorded from every app on every monitor', '')}
-    <div class="mons" style="padding-top:0">${mons.map(m => `<button class="mon ${m.index === c.monitor ? 'on' : ''}" data-mon="${m.index}"><b>${esc(m.label)}</b><small>${esc(m.name || '')}</small><small>${m.w} × ${m.h}, ${m.hz} Hz${m.primary ? ', main' : ''}</small><span class="tag ${m.hdr ? 'a' : ''}">${m.hdr ? 'HDR is on' : m.hdrSupported ? 'HDR is off' : 'No HDR'}</span></button>`).join('')}</div>
+    <div class="mons" style="padding-top:0">${mons.map(m => `<button class="mon ${m.index === c.monitor ? 'on' : ''}" data-mon="${m.index}"><b>${esc(m.label)}</b><small>${esc(m.name || '')}</small><small>${m.w} × ${m.h}, ${m.hz} Hz${m.primary ? ', main' : ''}</small></button>`).join('')}</div>
     ${mons.length > 1 ? row('Record two monitors at once', 'One key press saves a clip of each, named “Clip 1 - Monitor 1” and “Clip 1 - Monitor 2”. Uses about twice the disk space and graphics card work.', sw('dual', c.dual, 'Record two monitors')) + (c.dual ? row('Second monitor', '', sel('monitor2', mons.filter(m => m.index !== c.monitor).map(m => [m.index, m.label]), c.monitor2), 'sub2') : '') : ''}
-    ${row('When HDR is on in Windows', `${hdrOn.length ? 'HDR is on for ' + hdrOn.map(m => esc(m.label)).join(' and ') + '.' : 'HDR is off right now, so this changes nothing yet.'} Normal colors play correctly everywhere. HDR clips keep the full brightness, but need an HDR screen and player.`, seg('hdr', [['sdr', 'Normal colors'], ['hdr', 'Keep HDR']], c.hdr))}
     ${row('Video encoder', status.encoder ? `In use: ${esc(status.encoder)}` : 'Automatic uses your graphics card', sel('encoder', [['auto', 'Automatic'], ['nvidia', 'NVIDIA (NVENC)'], ['amd', 'AMD (AMF)'], ['intel', 'Intel (Quick Sync)'], ['cpu', 'Processor (slower)']], c.encoder))}
     ${row('Apps without their own sound track', 'For audio routers that replay everything, like SteelSeries Sonar. Program names separated by commas.', `<input type="text" id="ignore" value="${esc(c.ignore_apps.join(', '))}" style="width:300px">`)}
   </section>
@@ -53,6 +53,7 @@ function renderSettings() {
   <section class="sec" id="s-keys"><h2>Hotkeys and sounds</h2>
     ${row('Save a clip', 'Works in games and in the background', `<button class="key ${listening === 'hotkey' ? 'listen' : ''}" data-key="hotkey">${listening === 'hotkey' ? 'Press a key' : esc(prettyKey(c.hotkey))}</button>`)}
     ${row('Take a screenshot', 'There is no hotkey for this unless you choose one', `<button class="key ${listening === 'shot_hotkey' ? 'listen' : ''}" data-key="shot_hotkey">${listening === 'shot_hotkey' ? 'Press a key' : c.shot_hotkey ? esc(prettyKey(c.shot_hotkey)) : 'None'}</button>${c.shot_hotkey ? '<button data-clearkey>Remove</button>' : ''}`)}
+    ${row('Pop-up when a clip is saved', `Says “Rewind clipped your last ${c.clip_seconds ? c.clip_seconds >= 60 ? plural(c.clip_seconds / 60, 'minute') : c.clip_seconds + ' seconds' : '30 minutes'}” in the corner of the screen for a moment. It never shows up in your clips.`, `<button data-do="testpopup">${icon('eye')}Show it</button>` + sw('popup', c.popup, 'Pop-up when a clip is saved'))}
     ${row('Play a sound when saving a clip', '', sw('beep', c.beep, 'Clip sound'))}
     ${row('Volume', '', slider('vol', c.sound_volume, 0, 100, 1, '%'))}
     ${row('Sound', c.custom_sound ? 'Your own sound' : "Rewind's sound", `<button data-do="sound">Choose a file</button>${c.custom_sound ? '<button data-do="sounddef">Use Rewind\'s sound</button>' : ''}<button data-do="test">${icon('play')}Test</button>`)}
@@ -83,14 +84,14 @@ function renderSettings() {
 
   <section class="sec" id="s-about"><h2>General</h2>
     ${row('Start with Windows', 'Starts hidden, next to the clock', sw('start_with_windows', c.start_with_windows, 'Start with Windows'))}
-    ${row('Windows notifications', 'For screenshots, uploads and updates while this window is closed', sw('notifications', c.notifications, 'Notifications'))}
+    ${row('Windows notifications', 'When an upload is finished and this window is closed', sw('notifications', c.notifications, 'Notifications'))}
     ${row('Send feedback to', 'Where emails from the Feedback form go. Leave it empty to reach Rewind\'s developer.', `<input type="email" id="fbTo" placeholder="Rewind\'s developer" value="${esc(c.feedback_email)}" style="width:240px">`)}
     ${row('Feedback', 'Ideas, problems, anything', `<button data-do="feedback">${icon('comment')}Write feedback</button>`)}
     ${row(`Rewind ${esc(S.version)}${S.profile ? ` (${esc(S.profile)})` : ''}`, 'Free and open source, MIT license', '<button data-do="github">GitHub page</button>')}
     ${row('Delete everything', 'Removes Rewind, its shortcuts, settings and sign-ins from this PC', '<button class="bad" data-do="wipe">Delete everything</button>')}
   </section></div></div>`;
   renderLook(); renderUpdates(); renderArchiveInfo();
-  const b = $('.setb'); if (keep != null) b.scrollTop = keep; b.onscroll = markSection; markSection();
+  const b = $('.set'); if (keep != null) b.scrollTop = keep; b.onscroll = markSection; markSection();
   if (focus) document.getElementById(focus)?.focus();
 }
 
@@ -140,6 +141,7 @@ function renderLook() {
       : row('Your own colors', 'Starts from the theme you are using now', `<button data-do="tmcopy">${icon('palette')}Make my own theme</button>`)}
     ${row('Menu side', '', lay('side', [['left', 'Left'], ['right', 'Right']], l.side))}${row('Spacing', '', lay('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']], l.density))}
     ${row('Corners', '', lay('corners', [['sharp', 'Sharp'], ['soft', 'Rounded']], l.corners))}${row('Clip size in the library', '', slider('cardSize', l.card, 180, 440, 10, ' px'))}
+    ${row('Online friends beside your clips', 'When the window is wide enough, for example in full screen', `<label class="switch"><input type="checkbox" id="frPanel" ${l.friends ? 'checked' : ''} aria-label="Online friends beside your clips"><span></span></label>`)}
     ${row('Text size', '', lay('scale', [[90, 'Small'], [100, 'Normal'], [112, 'Large'], [125, 'Largest']], l.scale))}${row('Animations', '', `<label class="switch"><input type="checkbox" id="motion" ${l.motion ? 'checked' : ''} aria-label="Animations"><span></span></label>`)}
     ${row('Reset layout', 'Your themes stay', '<button data-do="layreset">Reset</button>')}`;
   themeWarn();
@@ -157,13 +159,13 @@ function renderUpdates() {
   const b = $('#updBox'); if (!b) return; const u = upd, f = u.found, st = u.stage, c = S.config;
   const note = st === 'checking' ? 'Checking' : st === 'error' ? `<span style="color:var(--bad)">${esc(u.error)}</span>` : st === 'downloading' ? `Downloading, ${Math.round(u.progress * 100)}%` : st === 'ready' ? `Rewind ${esc(f.version)} is downloaded and its signature is valid` : st === 'installing' ? 'Installing' : f ? `Rewind ${esc(f.version)} is available (${size(f.size)})` : u.checked ? `You're up to date. Checked ${when(u.checked)}` : 'Not checked yet';
   b.innerHTML = row(`Rewind ${esc(u.current || S.version)}`, note, st === 'downloading' ? '<button data-u="cancel">Cancel</button>' : st === 'ready' ? '<button class="primary" data-u="install">Install and restart</button>' : (f && st !== 'installing' ? '<button data-u="notes">What\'s new</button><button class="primary" data-u="get">Download</button>' : '') + `<button data-u="check" ${['checking', 'installing'].includes(st) ? 'disabled' : ''}>Check now</button>`)
-    + (st === 'downloading' ? `<div class="bar"><i style="width:${u.progress * 100}%"></i></div>` : '') + row('Check for updates automatically', 'Once a day, on GitHub. You always decide when to install.', sw('auto_update', c.auto_update, 'Automatic update checks'))
+    + (st === 'downloading' ? `<div class="bar"><i style="width:${u.progress * 100}%"></i></div>` : '') + row('Check for updates automatically', 'Rewind looks every half hour and shows a pop-up when a new version is out. You decide when to install it.', sw('auto_update', c.auto_update, 'Automatic update checks'))
     + '<p class="small muted" style="margin:10px 0">Updates only come from Rewind\'s own GitHub page. Each one is signed, and Rewind refuses to run a file whose signature or checksum doesn\'t match.</p>';
 }
 
 // ---------- events ----------
 const DO = {
-  sound: async () => { if (await call('chooseSound')) { say('Clip sound changed'); loadSettings(); } }, sounddef: () => save({custom_sound: false}), test: () => call('testSound'),
+  sound: async () => { if (await call('chooseSound')) { say('Clip sound changed'); loadSettings(); } }, sounddef: () => save({custom_sound: false}), test: () => call('testSound'), testpopup: () => call('testPopup'),
   shotsdir: async () => { const p = await call('chooseFolder', {which: 'shots'}); if (p) save({shots_dir: p}); }, shotsdef: () => save({shots_dir: ''}), shotsopen: () => call('openFolder', {which: 'shots'}),
   clipsdir: async () => { const p = await call('chooseFolder', {which: 'clips'}); if (p) save({clips_dir: p}); }, clipsdef: () => save({clips_dir: ''}), clipsopen: () => call('openFolder', {which: 'clips'}),
   medalin: async () => { const r = await call('medalSignIn', {login: $('#mLogin').value.trim(), password: $('#mPass').value}); if (r.done) say('Signed in to Medal'); else medalChallenge = r.challenge; await loadSettings(); $('#mCode')?.focus(); },
@@ -176,7 +178,7 @@ const DO = {
   arcopen: () => show('archive'), tmcopy: copyTheme,
   tmname: async () => { const t = Theme.custom(Theme.ui.theme), n = await askText('Rename theme', 'Name', t.name); if (n) { t.name = n; pickTheme(t.id); } },
   tmdel: async () => { const t = Theme.custom(Theme.ui.theme); if (await ask(`Delete “${t.name}”?`, 'You go back to the built-in theme it started from.', 'Delete', true)) { Theme.ui.themes = Theme.ui.themes.filter(x => x !== t); pickTheme(t.base); } },
-  layreset: () => { Theme.ui.layout = {}; saveUi(); renderLook(); }, feedback, github: () => call('openUrl', {url: upd.page?.replace(/\/releases$/, '') || 'https://github.com/Aybarsatak/Aybarsataks-Rewind'}),
+  layreset: () => { Theme.ui.layout = {}; saveUi(); renderLook(); placeFriends(); }, feedback, github: () => call('openUrl', {url: upd.page?.replace(/\/releases$/, '') || 'https://github.com/Aybarsatak/Aybarsataks-Rewind'}),
   wipe: wipe,
 };
 const setBox = $('#settings');
@@ -196,7 +198,7 @@ setBox.addEventListener('input', e => {
 setBox.addEventListener('change', e => {
   const t = e.target, k = t.dataset.set;
   if (k) return save({[k]: t.type === 'checkbox' ? t.checked : 'num' in t.dataset ? +t.value : t.value});
-  if (t.id === 'vol') save({sound_volume: +t.value}); if (t.id === 'cardSize') setLayout({card: +t.value}); if (t.id === 'motion') setLayout({motion: t.checked});
+  if (t.id === 'vol') save({sound_volume: +t.value}); if (t.id === 'cardSize') setLayout({card: +t.value}); if (t.id === 'motion') setLayout({motion: t.checked}); if (t.id === 'frPanel') { setLayout({friends: t.checked}); placeFriends(); }
   if (t.id === 'ignore') save({ignore_apps: t.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)}); if (t.id === 'fbTo') save({feedback_email: t.value.trim()}).then(() => { if (S.feedbackBad) say('That isn\'t a complete email address', 'bad'); });
   if (t.dataset.color) { saveUi(); renderLook(); }
 });
@@ -230,5 +232,5 @@ window.rewind = {call, say, fail, menu, closeMenu, dialog, ask, askText, clock, 
   const chrome = Theme.apply(); if (JSON.stringify(chrome) !== JSON.stringify(Theme.ui.chrome)) saveUi();
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (Theme.ui.theme === 'system') { saveUi(); if (view === 'settings') renderLook(); } });
   pollStatus(); show('library'); await refresh();
-  setJobs(await call('jobs')); setUpdate(await call('update'));
+  setJobs(await call('jobs')); setUpdate(await call('update')); goTo(await call('startPage'));
 })();

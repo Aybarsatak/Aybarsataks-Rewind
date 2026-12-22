@@ -62,10 +62,10 @@ pub fn diagnostics(app: &App) -> String {
     let mut o = format!("Rewind {} on {}\n", env!("CARGO_PKG_VERSION"), util::windows_version());
     o += &format!("Graphics: {}\n", util::gpu_name());
     for d in display::list() {
-        o += &format!("{}: {}x{} {} Hz, HDR {}{}\n", d.label(), d.w, d.h, d.hz, if d.hdr { "on" } else if d.hdr_supported { "off" } else { "not supported" }, if d.rotated { ", rotated" } else { "" });
+        o += &format!("{}: {}x{} {} Hz{}\n", d.label(), d.w, d.h, d.hz, if d.rotated { ", rotated" } else { "" });
     }
     let len = if cfg.clip_seconds == 0 { format!("full session ({} h)", cfg.session_hours) } else { format!("{} s", cfg.clip_seconds) };
-    o += &format!("Recording: {}p {} fps, {len}, encoder {}, HDR as {}, two monitors {}\n", cfg.resolution, cfg.fps, cfg.encoder, cfg.hdr, if cfg.dual { "on" } else { "off" });
+    o += &format!("Recording: {}p {} fps, {len}, encoder {}, two monitors {}\n", cfg.resolution, cfg.fps, cfg.encoder, if cfg.dual { "on" } else { "off" });
     let st = app.rec.status();
     o += &format!("Now: recording {}, encoder {}, error \"{}\"\n", st["recording"], st["encoder"].as_str().unwrap_or("-"), util::scrub(st["error"].as_str().unwrap_or("")));
     let log = util::recent_log(25);

@@ -218,5 +218,5 @@ pub fn upload(file: &Path, title: &str, description: &str, privacy: &str, cancel
         return Err(explain(st, &v));
     }
     let id = v["id"].as_str().ok_or_else(|| anyhow!("YouTube didn't return a link"))?;
-    Ok(Uploaded { url: format!("https://youtu.be/{id}"), id: id.into() })
+    Ok(Uploaded { url: format!("https://youtu.be/{id}"), id: id.into(), note: String::new() })
 }

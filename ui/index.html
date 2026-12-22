@@ -17,10 +17,9 @@
 
     <section class="view" id="library">
       <div class="top">
-        <h1 id="vTitle">Clips</h1><span class="count" id="vCount"></span>
+        <div class="lead"><h1 id="vTitle">Clips</h1><span class="count" id="vCount"></span></div>
         <label class="find"><svg></svg><input type="text" id="search" placeholder="Search" aria-label="Search clips"></label>
-        <button id="shotBtn" title="Take a screenshot"></button>
-        <button class="primary" id="saveNow" title="Save a clip now"></button>
+        <div class="acts"><button id="shotBtn" title="Take a screenshot"></button><button class="primary" id="saveNow" title="Save a clip now"></button></div>
       </div>
       <div class="strip" id="bar1"></div>
       <div class="scroll" id="clips"></div>
@@ -40,13 +39,20 @@
       <div class="top"><h1>Archive</h1><span class="count" id="arCount"></span><button id="arSet"></button></div>
       <div class="scroll" id="arList"></div>
     </section>
+    <section class="view hidden" id="friendsPage">
+      <div class="top"><h1>Friends</h1><span class="count" id="frCount"></span><button id="frLoad"></button></div>
+      <div class="scroll" id="frList"></div>
+    </section>
     <section class="view hidden" id="settings"></section>
   </main>
+  <aside id="friends" class="hidden" aria-label="Friends"></aside>
 </div>
 <div id="jobs" class="hidden" role="status"></div>
 <div id="msg" role="status" aria-live="polite"></div>
 <script src="/theme.js"></script>
 <script src="/app.js"></script>
+<script src="/sound.js"></script>
+<script src="/friends.js"></script>
 <script src="/settings.js"></script>
 </body>
 </html>
