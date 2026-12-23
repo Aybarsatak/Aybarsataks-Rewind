@@ -1178,7 +1178,9 @@ mod tests {
         let mut quiet = Room { id: "c4".into(), ..Default::default() };
         quiet.update(&json!({ "id": "c4", "type": "private" }));
         assert!(quiet.lacks_people(), "nobody said how many, and there's nobody");
-        quiet.people = 1;
+        quiet.member(&json!({ "id": "m1", "user_id": "42", "username": "me" }));
+        assert!(quiet.lacks_people(), "only me so far");
+        quiet.people = quiet.members.len() as u64; // what `fill` notes after asking
         assert!(!quiet.lacks_people(), "asked, and the other one left");
         r.update(&json!({ "type": "group", "count": { "members": 700 } }));
         assert!(r.lacks_people());
