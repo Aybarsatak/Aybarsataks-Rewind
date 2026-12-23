@@ -195,9 +195,15 @@ pub fn resolve(choice: &str, feed: &Feed) -> Encoder {
     }
     let order = order();
     for &e in &order {
-        if works(e, feed) {
-            FOUND.lock().unwrap()[feed.kind()] = Some(e);
-            return e;
+        match works(e, feed) {
+            Some(true) => {
+                FOUND.lock().unwrap()[feed.kind()] = Some(e);
+                return e;
+            }
+            Some(false) => {}
+            // No picture yet: nothing on the screen changes (nobody is there), which says
+            // nothing about the encoder. Going on would blame the good ones for it.
+            None => break,
         }
     }
     // Nothing worked, probably the screen grab itself (e.g. the lock screen is up).
@@ -226,8 +232,9 @@ fn order() -> Vec<Encoder> {
     v
 }
 
-/// Can this encoder take such frames? Encodes a few of them to nowhere.
-fn works(e: Encoder, feed: &Feed) -> bool {
+/// Can this encoder take such frames? Encodes a few of them to nowhere. None = there was
+/// no answer in time, because no frames came.
+fn works(e: Encoder, feed: &Feed) -> Option<bool> {
     let mut c = crate::util::ffmpeg();
     c.args(["-loglevel", "error"]);
     match feed {
@@ -240,16 +247,16 @@ fn works(e: Encoder, feed: &Feed) -> bool {
     }
     c.args(e.capture_args(feed, 23, 30)).args(["-frames:v", "5", "-f", "null", "-"]);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = c.spawn() else { return false };
+    let Ok(mut child) = c.spawn() else { return Some(false) };
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => return Some(status.success()),
             Ok(None) if started.elapsed() < Duration::from_secs(15) => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }

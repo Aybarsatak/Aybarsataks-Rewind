@@ -37,16 +37,17 @@ pub fn take(cfg: &Config) -> Result<Vec<String>> {
             name = format!("{base} ({k}).png");
             k += 1;
         }
-        save_png(&px, d.w, d.h, &dir.join(&name))?;
+        save_png(&px, d.w, d.h, &dir.join(&name), false)?;
         names.push(name);
     }
     Ok(names)
 }
 
-fn save_png(px: &[u8], w: u32, h: u32, to: &Path) -> Result<()> {
+/// `alpha`: some of it is see-through.
+pub fn save_png(px: &[u8], w: u32, h: u32, to: &Path, alpha: bool) -> Result<()> {
     let mut child = util::ffmpeg_stdin()
         .args(["-loglevel", "error", "-y", "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", &format!("{w}x{h}"), "-i", "pipe:0"])
-        .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-update", "1"])
+        .args(["-frames:v", "1", "-pix_fmt", if alpha { "rgba" } else { "rgb24" }, "-update", "1"])
         .arg(to)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

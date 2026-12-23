@@ -15,7 +15,7 @@ use crate::render::Cancel;
 use crate::util;
 
 /// Medal's address. A test copy (REWIND_PROFILE) can use a stand-in server.
-fn medal_api() -> String {
+pub(crate) fn medal_api() -> String {
     match (std::env::var("REWIND_PROFILE"), std::env::var("REWIND_TEST_MEDAL")) {
         (Ok(_), Ok(t)) if t.starts_with("http://127.0.0.1:") => t,
         _ => "https://api-v2.medal.tv".into(),
@@ -34,7 +34,25 @@ pub fn agent() -> ureq::Agent {
         .into()
 }
 
-fn b64(bytes: &[u8]) -> String {
+/// For short questions and answers. One for all of them, so a connection is used again
+/// instead of being set up anew for every question.
+fn quick_agent() -> ureq::Agent {
+    static A: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    A.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(12)))
+            .timeout_global(Some(Duration::from_secs(30)))
+            .max_idle_connections(4)
+            .max_idle_connections_per_host(3)
+            .user_agent(USER_AGENT)
+            .build()
+            .into()
+    })
+    .clone()
+}
+
+pub(crate) fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
@@ -173,7 +191,7 @@ pub fn read_json(mut r: ureq::http::Response<ureq::Body>) -> (u16, Value) {
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-fn api_error(what: &str, status: u16, body: &Value) -> anyhow::Error {
+pub(crate) fn api_error(what: &str, status: u16, body: &Value) -> anyhow::Error {
     let msg = body["errorMessage"].as_str().or(body["message"].as_str()).or(body["error"].as_str()).unwrap_or("");
     match status {
         401 | 403 => anyhow!("{what}: not signed in or not allowed ({status}). Sign in again in Settings. {msg}"),
@@ -190,9 +208,9 @@ pub enum SignIn {
     NeedsCode { challenge: String, factors: Vec<String> },
 }
 
-struct Medal {
+pub(crate) struct Medal {
     agent: ureq::Agent,
-    user_id: String,
+    pub(crate) user_id: String,
     key: String,
     client_id: String,
 }
@@ -266,25 +284,53 @@ pub fn medal_verify_code(challenge: &str, code: &str, recovery: bool, client_id:
 }
 
 impl Medal {
+    /// For uploads, which may take as long as they need.
     fn load(client_id: &str) -> Result<Self> {
         let (user_id, key) = util::cred_read(&util::cred_target("Medal")).ok_or_else(|| anyhow!("sign in to Medal first (Settings → Sharing and accounts)"))?;
         Ok(Self { agent: agent(), user_id, key, client_id: client_id.into() })
+    }
+
+    /// For everything else: gives up after half a minute.
+    pub(crate) fn quick(client_id: &str) -> Result<Self> {
+        Ok(Self { agent: quick_agent(), ..Self::load(client_id)? })
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<(u16, Value)> {
         medal_post(&self.agent, path, &self.client_id, Some((&self.user_id, &self.key)), body)
     }
 
-    fn get(&self, path: &str) -> Result<(u16, Value)> {
-        let r = self
-            .agent
-            .get(format!("{}{path}", medal_api()))
+    /// One question to Medal, as the signed-in user: its status and its answer.
+    pub(crate) fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
+        let mut req = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", medal_api()))
             .header("accept", "application/json")
             .header("X-Medal-Client-ID", &self.client_id)
-            .header("x-authentication", format!("{},{}", self.user_id, self.key))
-            .call()
-            .context("couldn't reach Medal")?;
-        Ok(read_json(r))
+            .header("x-authentication", format!("{},{}", self.user_id, self.key));
+        if body.is_some() {
+            req = req.header("content-type", "application/json");
+        }
+        let r = match body {
+            Some(b) => self.agent.run(req.body(b.to_string())?),
+            None => self.agent.run(req.body(())?),
+        };
+        Ok(read_json(r.context("couldn't reach Medal")?))
+    }
+
+    fn get(&self, path: &str) -> Result<(u16, Value)> {
+        self.call("GET", path, None)
+    }
+
+    /// Send a small file (a profile picture) to the address Medal gave for it.
+    pub(crate) fn put_file(&self, signed: &str, data: &[u8], kind: &str, crc: &str) -> Result<()> {
+        if !signed.starts_with("https://") && !(signed.starts_with("http://127.0.0.1:") && medal_api().starts_with("http://127.0.0.1:")) {
+            bail!("Medal gave an address Rewind doesn't trust");
+        }
+        let r = self.agent.put(signed).header("content-type", kind).header("x-goog-hash", format!("crc32c={crc}")).send(data).context("couldn't reach Medal's storage")?;
+        match r.status().as_u16() {
+            200..=299 => Ok(()),
+            n => bail!("Medal's storage refused the picture ({n})"),
+        }
     }
 
     /// Find Medal's category for a game name; only an exact name match counts.
@@ -314,7 +360,7 @@ impl Medal {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn upload(&self, file: &Path, title: &str, description: &str, game: Option<&str>, duration: f64, public: bool, tagged: &[String], cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<Uploaded> {
+    fn upload(&self, file: &Path, title: &str, description: &str, game: Option<&str>, duration: f64, privacy: &str, tagged: &[String], cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<Uploaded> {
         let size = std::fs::metadata(file)?.len();
         let (category, slug, risk) = match game.and_then(|g| self.find_game(g)) {
             Some((id, slug)) => (id, slug, 0),
@@ -402,8 +448,13 @@ impl Medal {
                     return Err(api_error("finishing the Medal upload", st, &v));
                 }
             }
-            // 6. Make it watchable by link (unlisted) or by everyone.
-            let (st, v) = self.post(&format!("/content/{content_id}"), &json!({ "privacy": if public { 0 } else { 1 } }))?;
+            // 6. Make it watchable: by everyone, by people with the link, or only by the owner.
+            let level = match privacy {
+                "public" => 0,
+                "private" => 2,
+                _ => 1,
+            };
+            let (st, v) = self.post(&format!("/content/{content_id}"), &json!({ "privacy": level }))?;
             if st >= 400 {
                 return Err(api_error("publishing the clip", st, &v));
             }
@@ -419,117 +470,10 @@ impl Medal {
         };
         Ok(Uploaded { url, id: content_id, note })
     }
-
-    /// Tag a friend in a clip that's on Medal already, or take the tag off.
-    fn tag(&self, content_id: &str, user: &str, on: bool) -> Result<()> {
-        let url = format!("{}/content/{content_id}/userTags/{user}", medal_api());
-        let auth = format!("{},{}", self.user_id, self.key);
-        let r = if on {
-            self.agent.put(url).header("content-type", "application/json").header("X-Medal-Client-ID", &self.client_id).header("x-authentication", auth).send(b"{}")
-        } else {
-            self.agent.delete(url).header("X-Medal-Client-ID", &self.client_id).header("x-authentication", auth).call()
-        };
-        let (st, v) = read_json(r.context("couldn't reach Medal")?);
-        match st {
-            0..=399 => Ok(()),
-            404 if !on => Ok(()), // it wasn't tagged
-            _ => Err(api_error(if on { "tagging on Medal" } else { "removing the tag on Medal" }, st, &v)),
-        }
-    }
-
-    fn comments(&self, content_id: &str, after: Option<&str>) -> Result<Value> {
-        let next = after.map(|a| format!("&next={}", util::pct_encode(a))).unwrap_or_default();
-        let (st, v) = self.get(&format!(
-            "/content/{content_id}/comments?limit=50&sortDirection=desc&sortBy=created&includeChildComments=true&newPagination=true&includeDeletedParentComments=false{next}"
-        ))?;
-        match st {
-            404 | 410 => bail!("this clip isn't on Medal any more"),
-            s if s >= 400 => return Err(api_error("reading the comments", st, &v)),
-            _ => {}
-        }
-        parse_comments(&v).ok_or_else(|| anyhow!("Medal's answer has a form Rewind doesn't know, so its comments can't be shown here"))
-    }
 }
 
-/// Medal's comment list in Rewind's own simple form. None if it isn't one.
-fn parse_comments(v: &Value) -> Option<Value> {
-    let list = v["items"].as_array().or(v["comments"].as_array()).or(v["data"].as_array()).or(v.as_array())?;
-    fn one(c: &Value) -> Option<Value> {
-        if c["deleted"] == true || c["isDeleted"] == true {
-            return None;
-        }
-        let text = ["comment", "text", "content", "body", "message"].iter().find_map(|k| c[*k].as_str())?;
-        let who = ["poster", "user", "author", "commenter"].iter().map(|k| &c[*k]).find(|u| u.is_object()).unwrap_or(c);
-        let name = ["displayName", "userName", "username", "name"].iter().find_map(|k| who[*k].as_str()).filter(|n| !n.is_empty()).unwrap_or("Someone");
-        // Milliseconds, seconds, or an ISO date.
-        let at = ["created", "createdAt", "timestamp", "time"].iter().map(|k| &c[*k]).find(|t| !t.is_null()).map(|t| match t.as_f64() {
-            Some(n) if n < 1e11 => json!(n * 1000.0),
-            Some(n) => json!(n),
-            None => t.clone(),
-        });
-        let replies: Vec<Value> = ["children", "childComments", "replies"].iter().find_map(|k| c[*k].as_array().or(c[*k]["items"].as_array())).into_iter().flatten().filter_map(one).collect();
-        let likes = ["likes", "likeCount", "likesCount"].iter().find_map(|k| c[*k].as_u64()).unwrap_or(0);
-        Some(json!({ "user": name, "text": text, "at": at, "likes": likes, "replies": replies }))
-    }
-    let out: Vec<Value> = list.iter().filter_map(one).collect();
-    if out.is_empty() && list.iter().any(|c| c["deleted"] != true && c["isDeleted"] != true) {
-        return None; // there are comments, but in an unknown shape
-    }
-    let next = v["meta"]["next"].as_str().map(String::from).or(v["meta"]["next"].as_u64().map(|n| n.to_string()));
-    Some(json!({ "comments": out, "next": next }))
-}
-
-/// Medal's answer about friends in Rewind's own simple form: people who follow each
-/// other, whoever is playing or online first. None if it isn't such a list.
-fn parse_friends(v: &Value) -> Option<Value> {
-    let list = v["items"].as_array().or(v.as_array())?;
-    if !list.is_empty() && list.iter().all(|u| u["isFollowing"].is_null()) {
-        return None;
-    }
-    let mut out: Vec<(u8, String, Value)> = Vec::new();
-    for u in list.iter().filter(|u| u["isFollowing"] == true && u["isFollowedBy"] == true) {
-        let id = u["userId"].as_str().map(String::from).or(u["userId"].as_i64().map(|n| n.to_string())).unwrap_or_default();
-        if !plain_id(&id) {
-            continue;
-        }
-        let name = ["userName", "displayName"].iter().find_map(|k| u[*k].as_str()).filter(|n| !n.is_empty()).unwrap_or("Someone").to_string();
-        let game = u["activeGameState"]["contexts"].as_array().into_iter().flatten().find_map(|c| c["name"].as_str()).filter(|g| !g.is_empty() && u["publicSessions"] != false);
-        let online = game.is_some() || !matches!(u["state"]["state"].as_str().unwrap_or("offline"), "" | "offline" | "invisible");
-        let picture = u["thumbnail"].as_str().filter(|p| p.starts_with("https://")).unwrap_or("");
-        let rank = if game.is_some() { 0 } else if online { 1 } else { 2 };
-        out.push((rank, name.to_lowercase(), json!({ "id": id, "name": name, "picture": picture, "online": online, "game": game })));
-    }
-    out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    Some(out.into_iter().map(|f| f.2).collect())
-}
-
-fn plain_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-/// The user's friends on Medal, with who's online.
-pub fn medal_friends(client_id: &str) -> Result<Value> {
-    let (st, v) = Medal::load(client_id)?.get("/users/@me/friendlies?limit=100&include=user_state,user_active_game_state,user_follow_status,user_icon")?;
-    if st >= 400 {
-        return Err(api_error("reading your Medal friends", st, &v));
-    }
-    parse_friends(&v).ok_or_else(|| anyhow!("Medal's answer has a form Rewind doesn't know, so your friends can't be shown here"))
-}
-
-/// Tag a friend in a clip that's on Medal, or take the tag off.
-pub fn medal_tag(content_id: &str, user: &str, on: bool, client_id: &str) -> Result<()> {
-    if !plain_id(content_id) || !plain_id(user) {
-        bail!("this upload has no Medal clip id");
-    }
-    Medal::load(client_id)?.tag(content_id, user, on)
-}
-
-/// The comments of a clip uploaded to Medal, newest first.
-pub fn medal_comments(content_id: &str, after: Option<&str>, client_id: &str) -> Result<Value> {
-    if !plain_id(content_id) {
-        bail!("this upload has no Medal clip id");
-    }
-    Medal::load(client_id)?.comments(content_id, after)
+pub(crate) fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -539,16 +483,16 @@ pub fn medal_upload(
     description: &str,
     game: Option<&str>,
     duration: f64,
-    public: bool,
+    privacy: &str,
     tagged: &[String],
     client_id: &str,
     cancel: &Cancel,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Uploaded> {
-    Medal::load(client_id)?.upload(file, title, description, game, duration, public, tagged, cancel, progress)
+    Medal::load(client_id)?.upload(file, title, description, game, duration, privacy, tagged, cancel, progress)
 }
 
-fn crc32c_file(path: &Path) -> Result<u32> {
+pub(crate) fn crc32c_file(path: &Path) -> Result<u32> {
     let mut f = std::fs::File::open(path)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut crc = 0u32;
@@ -727,31 +671,5 @@ mod tests {
         assert!(after < 30_000_000);
         assert!(log.lock().unwrap().last().unwrap().starts_with("DELETE"), "the storage was told to discard it");
         let _ = std::fs::remove_file(p);
-    }
-
-    #[test]
-    fn comments_in_known_and_unknown_shapes() {
-        let v = json!({ "items": [{ "comment": "nice", "poster": { "userName": "bob" }, "created": 1700000000000u64, "likes": 3, "childComments": [{ "comment": "ty", "poster": { "userName": "me" } }] }], "meta": { "next": "abc" } });
-        let c = parse_comments(&v).unwrap();
-        assert_eq!((&c["comments"][0]["user"], &c["comments"][0]["replies"][0]["text"], &c["next"]), (&json!("bob"), &json!("ty"), &json!("abc")));
-        assert_eq!(parse_comments(&json!({ "items": [] })).unwrap()["comments"], json!([]));
-        assert!(parse_comments(&json!({ "items": [{ "weird": 1 }] })).is_none());
-        assert!(parse_comments(&json!({ "error": "x" })).is_none());
-    }
-
-    #[test]
-    fn friends() {
-        let v = json!({ "items": [
-            { "userId": "1", "userName": "Zoe", "isFollowing": true, "isFollowedBy": true, "state": { "state": "offline" }, "thumbnail": "http://x/y.png" },
-            { "userId": 2, "userName": "Ben", "isFollowing": true, "isFollowedBy": true, "state": { "state": "online" }, "thumbnail": "https://cdn.medal.tv/a.png" },
-            { "userId": "3", "userName": "Ana", "isFollowing": true, "isFollowedBy": true, "activeGameState": { "contexts": [{ "name": "Roblox" }] } },
-            { "userId": "4", "userName": "Hid", "isFollowing": true, "isFollowedBy": true, "publicSessions": false, "state": { "state": "online" }, "activeGameState": { "contexts": [{ "name": "Secret" }] } },
-            { "userId": "5", "userName": "Suggested", "isFollowing": false, "isFollowedBy": true },
-            { "userId": "../6", "userName": "Bad", "isFollowing": true, "isFollowedBy": true } ] });
-        let f = parse_friends(&v).unwrap();
-        let brief: Vec<String> = f.as_array().unwrap().iter().map(|f| format!("{} {} {} {} {}", f["id"].as_str().unwrap(), f["name"].as_str().unwrap(), f["online"], f["game"], f["picture"].as_str().unwrap())).collect();
-        assert_eq!(brief, ["3 Ana true \"Roblox\" ", "2 Ben true null https://cdn.medal.tv/a.png", "4 Hid true null ", "1 Zoe false null "]);
-        assert_eq!(parse_friends(&json!({ "items": [] })), Some(json!([])));
-        assert!(parse_friends(&json!({ "error": 1 })).is_none() && parse_friends(&json!({ "items": [{ "userId": "1" }] })).is_none());
     }
 }

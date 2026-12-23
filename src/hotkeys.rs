@@ -16,7 +16,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Key {
     Clip,
     Screenshot,
+    /// Remember this moment without saving a clip.
+    Mark,
 }
+
+const KEYS: [Key; 3] = [Key::Clip, Key::Screenshot, Key::Mark];
 
 struct Set {
     key: Key,
@@ -69,19 +73,19 @@ fn run(rx: Receiver<Set>, ready: Sender<u32>, pressed: impl Fn(Key) + Send + Syn
             }
             return;
         };
-        let ids: Arc<[AtomicU32; 2]> = Arc::default();
+        let ids: Arc<[AtomicU32; 3]> = Arc::default();
         let i2 = ids.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.state != HotKeyState::Pressed {
                 return;
             }
-            for (i, k) in [Key::Clip, Key::Screenshot].into_iter().enumerate() {
+            for (i, k) in KEYS.into_iter().enumerate() {
                 if i2[i].load(Ordering::Relaxed) == e.id {
                     pressed(k);
                 }
             }
         }));
-        let mut current: [Option<HotKey>; 2] = [None, None];
+        let mut current: [Option<HotKey>; 3] = [None; 3];
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             if m.message == WM_APP && m.hwnd.is_invalid() {
                 while let Ok(s) = rx.try_recv() {
@@ -97,14 +101,14 @@ fn run(rx: Receiver<Set>, ready: Sender<u32>, pressed: impl Fn(Key) + Send + Syn
     }
 }
 
-fn change(manager: &GlobalHotKeyManager, current: &mut [Option<HotKey>; 2], i: usize, text: &str) -> Result<(), String> {
+fn change(manager: &GlobalHotKeyManager, current: &mut [Option<HotKey>; 3], i: usize, text: &str) -> Result<(), String> {
     let new = if text.is_empty() { None } else { Some(parse(text).ok_or_else(|| format!("Rewind can't use \"{text}\" as a hotkey"))?) };
     if new.map(|h| h.id()) == current[i].map(|h| h.id()) {
         return Ok(());
     }
     if let Some(h) = new {
-        if current[1 - i].map(|o| o.id()) == Some(h.id()) {
-            return Err(format!("{text} is already Rewind's other hotkey"));
+        if let Some(k) = (0..3).find(|k| *k != i && current[*k].map(|o| o.id()) == Some(h.id())) {
+            return Err(format!("{text} is already Rewind's key for {}", ["saving a clip", "screenshots", "marking a moment"][k]));
         }
         manager.register(h).map_err(|_| format!("{text} is already used by another app"))?;
     }

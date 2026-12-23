@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -63,12 +64,46 @@ pub struct Config {
     pub auto_upload: bool,
     /// Put the link on the clipboard after an upload.
     pub copy_link: bool,
-    /// Medal: public (everyone) instead of unlisted (only people with the link).
+    /// Who sees clips on Medal: "unlisted" (people with the link), "public" or "private".
+    pub medal_privacy: String,
+    /// What this was before version 4.
+    #[serde(skip_serializing)]
     pub medal_public: bool,
     /// YouTube: "unlisted", "private" or "public".
     pub youtube_privacy: String,
     /// Random id Rewind sends as its device id to Medal.
     pub client_id: String,
+
+    // ----- friends and messages (all of it on Medal) -----
+    /// Show friends, messages and notifications at all.
+    pub social: bool,
+    /// Also hear about messages and news while the window is closed.
+    pub social_background: bool,
+    /// Pop-ups for these kinds of news.
+    pub alert_requests: bool,
+    pub alert_messages: bool,
+    pub alert_comments: bool,
+    pub alert_replies: bool,
+    pub alert_likes: bool,
+    pub alert_tags: bool,
+    /// Look for new clips of friends now and then, and tell about them.
+    pub alert_friend_clips: bool,
+    /// No pop-ups about people while a game is in front; a short summary afterwards.
+    pub quiet_in_game: bool,
+
+    // ----- games -----
+    /// Find out which game a new clip belongs to.
+    pub detect_games: bool,
+
+    // ----- extra clip settings -----
+    /// The extras that are switched on, by name.
+    pub lab: BTreeMap<String, bool>,
+    /// A shortcut that marks the moment without saving a clip.
+    pub mark_hotkey: String,
+    /// How many kills in a row are worth a clip.
+    pub auto_kills: u32,
+    /// How big a file for Discord may be, in MB.
+    pub discord_mb: u32,
 
     // ----- app -----
     pub start_with_windows: bool,
@@ -123,9 +158,25 @@ impl Default for Config {
             upload_target: "medal".into(),
             auto_upload: false,
             copy_link: true,
+            medal_privacy: String::new(),
             medal_public: false,
             youtube_privacy: "unlisted".into(),
             client_id: String::new(),
+            social: true,
+            social_background: true,
+            alert_requests: true,
+            alert_messages: true,
+            alert_comments: true,
+            alert_replies: true,
+            alert_likes: true,
+            alert_tags: true,
+            alert_friend_clips: false,
+            quiet_in_game: true,
+            detect_games: true,
+            lab: BTreeMap::new(),
+            mark_hotkey: String::new(),
+            auto_kills: 3,
+            discord_mb: 20,
             start_with_windows: true,
             notifications: true,
             auto_update: true,
@@ -160,6 +211,11 @@ impl Config {
         }
     }
 
+    /// Is this extra switched on?
+    pub fn lab(&self, name: &str) -> bool {
+        self.lab.get(name).copied().unwrap_or(false)
+    }
+
     pub fn sanitize(&mut self) {
         if self.fps != 30 {
             self.fps = 60;
@@ -175,7 +231,16 @@ impl Config {
         one_of(&mut self.encoder, &crate::encoder::CHOICES);
         one_of(&mut self.upload_target, &["medal", "streamable", "youtube", "none"]);
         one_of(&mut self.youtube_privacy, &["unlisted", "private", "public"]);
+        if self.medal_privacy.is_empty() && self.medal_public {
+            self.medal_privacy = "public".into();
+        }
+        self.medal_public = false;
+        one_of(&mut self.medal_privacy, &["unlisted", "public", "private"]);
         self.sound_volume = self.sound_volume.min(100);
+        self.auto_kills = self.auto_kills.clamp(2, 5);
+        if self.discord_mb != 50 {
+            self.discord_mb = 20;
+        }
         if ![3, 6, 9].contains(&self.archive_months) {
             self.archive_months = 6;
         }
@@ -185,7 +250,7 @@ impl Config {
     }
 }
 
-fn random_uuid() -> String {
+pub fn random_uuid() -> String {
     let mut b = [0u8; 16];
     b.copy_from_slice(&crate::crypto::random(16));
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -211,4 +276,35 @@ pub fn load(data_dir: &Path) -> Config {
 
 pub fn save(data_dir: &Path, cfg: &Config) {
     crate::util::write_atomic(&data_dir.join("config.json"), serde_json::to_string_pretty(cfg).unwrap().as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(s: &str) -> Config {
+        let mut c: Config = serde_json::from_str(s).unwrap();
+        c.sanitize();
+        c
+    }
+
+    #[test]
+    fn settings_of_older_versions() {
+        // Until version 4 there was only "public or not".
+        assert_eq!(read(r#"{"medal_public": true}"#).medal_privacy, "public");
+        assert_eq!(read(r#"{"medal_public": false}"#).medal_privacy, "unlisted");
+        assert_eq!(read(r#"{"medal_public": true, "medal_privacy": "private"}"#).medal_privacy, "private");
+        // None of the extras switches itself on.
+        let c = read(r#"{"hotkey": "F9", "clip_seconds": 300, "something_old": [1]}"#);
+        assert!(c.lab.is_empty() && !c.lab("auto_cs2") && c.mark_hotkey.is_empty());
+        assert_eq!((c.hotkey.as_str(), c.clip_seconds), ("F9", 300));
+        assert!(!serde_json::to_string(&c).unwrap().contains("medal_public"));
+    }
+
+    #[test]
+    fn nonsense_becomes_something_usable() {
+        let c = read(r#"{"fps": 144, "resolution": 9000, "discord_mb": 7, "auto_kills": 40, "medal_privacy": "everyone", "upload_target": "x", "archive_months": 1}"#);
+        assert_eq!((c.fps, c.resolution, c.discord_mb, c.auto_kills, c.archive_months), (60, 1080, 20, 5, 6));
+        assert_eq!((c.medal_privacy.as_str(), c.upload_target.as_str(), c.client_id.len()), ("unlisted", "medal", 36));
+    }
 }

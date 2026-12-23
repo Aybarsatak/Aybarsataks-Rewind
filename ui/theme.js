@@ -7,7 +7,7 @@ const THEMES = {
   midnight: {name: 'Midnight', base: 'dark', colors: {bg: '#0a0e17', panel: '#111828', text: '#e6ebf5', line: '#243049', accent: '#5b9bff', button: '#4687f5'}},
 };
 const COLOR_NAMES = {accent: 'Accent', button: 'Buttons', bg: 'Background', panel: 'Panels', text: 'Text', line: 'Lines'};
-const LAYOUT = {side: 'left', density: 'comfortable', card: 260, corners: 'sharp', motion: true, view: 'grid', scale: 100, sort: 'new', group: 'day', friends: true};
+const LAYOUT = {side: 'left', density: 'comfortable', card: 260, corners: 'sharp', motion: true, view: 'grid', scale: 100, sort: 'new', group: 'day', friends: true, start: 'library', folded: []};
 
 const Color = {
   rgb: h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)),
@@ -74,6 +74,15 @@ const ICONS = {
   text: '<path d="M3 5V3h10v2M8 3v10M6 13h4"/>', volume: '<path d="M2.500 6v4H5l3.500 3V3L5 6zM11 5.500a3.500 3.500 0 010 5"/>', mute: '<path d="M2.500 6v4H5l3.500 3V3L5 6zM11 6l3 4M14 6l-3 4"/>',
   snap: '<path d="M4 2.500v5a4 4 0 008 0v-5M4 5.500h2.500M9.500 5.500H12M6.500 2.500v5a1.500 1.500 0 003 0v-5M4 2.500h2.500M9.500 2.500H12"/>', eye: '<path d="M1.500 8S4 3.700 8 3.700 14.500 8 14.500 8 12 12.300 8 12.300 1.500 8 1.500 8z"/><circle cx="8" cy="8" r="1.800"/>',
   sound: '<path d="M2 7v2M5 4.500v7M8 2.500v11M11 5v6M14 7v2"/>', refresh: '<path d="M13 8a5 5 0 11-1.500-3.500M13 2v3h-3"/>', palette: '<path d="M2.500 2.500h4v11h-4zM6.500 6.500l4-4 3 3-7 7"/>', dots: '<path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.200"/>', restore: '<path d="M2 3h12v3H2zM3 6v7h10V6M8 12V7.800M6 9.500l2-2 2 2"/>',
+  home: '<path d="M2.300 7.300L8 2.500l5.700 4.800M4 6.200v7.300h8V6.200M6.700 13.500V9.700h2.600v3.800"/>', bell: '<path d="M4 11.300V7a4 4 0 018 0v4.300l1.300 1.200H2.700zM6.700 14.300h2.600"/>',
+  heart: '<path d="M8 13.300L2.900 8.200a2.900 2.900 0 010-4.200 2.900 2.900 0 014.200 0l.9.9.9-.9a2.900 2.900 0 014.200 0 2.900 2.900 0 010 4.200z"/>', send: '<path d="M2.300 8.200L13.700 2.300l-3 11.400-3.200-4.600zM7.500 9.100l6-6.500"/>',
+  user: '<circle cx="8" cy="5.200" r="2.700"/><path d="M2.800 13.500c0-2.600 2.200-4.200 5.200-4.200s5.200 1.600 5.200 4.200"/>', userplus: '<circle cx="6.500" cy="5.200" r="2.500"/><path d="M1.700 13.300c0-2.400 2-3.900 4.800-3.900 1 0 1.900.2 2.600.5M12 9.300v4.600M9.700 11.600h4.600"/>',
+  usercheck: '<circle cx="6.500" cy="5.200" r="2.500"/><path d="M1.700 13.300c0-2.400 2-3.900 4.800-3.900 1 0 1.900.2 2.600.5M9.700 11.900l1.700 1.700 3-3.300"/>', flag: '<path d="M3.500 14V2.500h8.700l-2 2.900 2 2.900H3.500"/>',
+  block: '<circle cx="8" cy="8" r="5.600"/><path d="M4.100 4.100l7.800 7.800"/>', pin: '<path d="M5.500 2.500h5l-.8 4.300 2.300 2.500H4l2.300-2.500zM8 9.500V14"/>', reply: '<path d="M6 4L2.500 7.500 6 11M2.700 7.500H9a4.500 4.500 0 014.500 4.500v1"/>',
+  flask: '<path d="M6.300 2.500h3.400M7 2.700v3.800L3.200 13.500h9.600L9 6.500V2.700M5.200 10.500h5.600"/>', smile: '<circle cx="8" cy="8" r="5.600"/><path d="M5.500 9.300a2.900 2.900 0 005 0M6.200 6.200v.1M9.800 6.200v.1"/>',
+  leave: '<path d="M7 2.500H2.500v11H7M6 8h7.300M10.500 5.200L13.300 8l-2.800 2.800"/>', lock: '<path d="M3.500 7.500h9v6h-9zM5.500 7.300V5.200a2.500 2.500 0 015 0v2.100"/>', globe: '<circle cx="8" cy="8" r="5.600"/><path d="M2.500 8h11M8 2.500c1.700 1.600 2.400 3.500 2.400 5.500S9.700 11.900 8 13.500C6.300 11.900 5.600 10 5.600 8S6.300 4.100 8 2.500"/>',
+  at: '<circle cx="8" cy="8" r="2.300"/><path d="M10.300 5.700v3.200c0 1 .6 1.600 1.500 1.600s1.800-.8 1.800-2.500a5.600 5.600 0 10-2.300 4.500"/>', up: '<path d="M4 10l4-4 4 4"/>', right: '<path d="M6 4l4 4-4 4"/>', left: '<path d="M10 4L6 8l4 4"/>',
+  attach: '<path d="M2 3h12v7M2 3v10h6M5 3v10M2 8h3M12 11v5M9.500 13.500h5"/>', mutebell: '<path d="M4 11.300V7a4 4 0 016.500-3.100M12 7v4.300l1.300 1.200H2.700M6.700 14.300h2.600M2.500 2.500l11 11"/>', clock: '<circle cx="8" cy="8" r="5.600"/><path d="M8 4.800V8l2.300 1.500"/>',
   frameb: '<path d="M11 3L5.500 8l5.500 5zM4 3v10"/>', framef: '<path d="M5 3l5.500 5L5 13zM12 3v10"/>', power: '<path d="M8 2v6M4.500 4.300a5 5 0 107 0"/>', game: '<path d="M4 5h8l2 7h-2.500L10 10H6l-1.500 2H2zM5 7.500h2M6 6.500v2M10.500 7.500h.01"/>',
 };
 const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linecap="square" stroke-linejoin="miter">${ICONS[n] || ''}</svg>`;

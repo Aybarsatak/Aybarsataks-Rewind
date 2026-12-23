@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Aybarsatak's Rewind</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/social.css">
 </head>
 <body>
 <div id="app">
@@ -39,20 +40,22 @@
       <div class="top"><h1>Archive</h1><span class="count" id="arCount"></span><button id="arSet"></button></div>
       <div class="scroll" id="arList"></div>
     </section>
-    <section class="view hidden" id="friendsPage">
-      <div class="top"><h1>Friends</h1><span class="count" id="frCount"></span><button id="frLoad"></button></div>
-      <div class="scroll" id="frList"></div>
-    </section>
+    <section class="view hidden" id="page"></section>
     <section class="view hidden" id="settings"></section>
   </main>
   <aside id="friends" class="hidden" aria-label="Friends"></aside>
 </div>
 <div id="jobs" class="hidden" role="status"></div>
 <div id="msg" role="status" aria-live="polite"></div>
+<button id="note" role="status" aria-live="polite"></button>
 <script src="/theme.js"></script>
 <script src="/app.js"></script>
 <script src="/sound.js"></script>
+<script src="/games.js"></script>
+<script src="/lab.js"></script>
 <script src="/friends.js"></script>
+<script src="/social.js"></script>
+<script src="/chat.js"></script>
 <script src="/settings.js"></script>
 </body>
 </html>

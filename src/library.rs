@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::games::{self, Found};
 use crate::util::{self, now_ms};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -52,6 +53,8 @@ pub struct Meta {
     pub edit: Option<Value>,
     pub tracks: Vec<TrackInfo>,
     pub game: Option<String>,
+    /// The program the game was recognized by, if Rewind did that.
+    pub exe: String,
     pub categories: Vec<String>,
     pub uploads: Vec<Upload>,
     pub favorite: bool,
@@ -71,6 +74,16 @@ pub struct Meta {
     pub archived: Option<Archived>,
     /// Medal friends who are in it.
     pub tagged: Vec<Friend>,
+    /// Moments worth jumping to.
+    pub marks: Vec<Mark>,
+}
+
+/// A moment in a clip: how many seconds in, and what happened.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Mark {
+    pub at: f64,
+    pub text: String,
 }
 
 /// A friend on Medal.
@@ -95,7 +108,8 @@ pub struct NewClip<'a> {
     pub name: &'a str,
     pub duration: f64,
     pub tracks: Vec<TrackInfo>,
-    pub game: Option<(String, String)>,
+    pub game: Option<Found>,
+    pub marks: Vec<Mark>,
     pub session: String,
     pub monitor: u32,
     pub width: u32,
@@ -118,6 +132,10 @@ pub struct Project {
 struct Db {
     version: u32,
     categories: Vec<String>,
+    /// Games added by hand. They stay in the list without a clip.
+    games: Vec<String>,
+    /// What the user said about programs: their game, or nothing when they're none.
+    programs: BTreeMap<String, String>,
     clips: HashMap<String, Meta>,
     projects: BTreeMap<String, Project>,
 }
@@ -129,6 +147,8 @@ pub struct Library {
     pub cache: PathBuf,
     pub assets: PathBuf,
     pub exports: PathBuf,
+    /// The games' icons.
+    pub games: PathBuf,
     db_path: PathBuf,
     db: Mutex<Db>,
     /// Thumbnails are made one at a time, when they're first looked at.
@@ -219,7 +239,7 @@ pub fn share_title(name: &str) -> String {
 impl Library {
     pub fn new(clips: PathBuf, data: &Path) -> Self {
         let dir = |n: &str| data.join(n);
-        let (thumbs, cache, assets, exports) = (dir("thumbs"), dir("cache"), dir("assets"), dir("exports"));
+        let (thumbs, cache, assets, exports, games) = (dir("thumbs"), dir("cache"), dir("assets"), dir("exports"), dir("games"));
         let ready = clips.join("Exports");
         // Leftovers of the last run: previews, half-finished exports and saves.
         let _ = std::fs::remove_dir_all(&cache);
@@ -255,8 +275,20 @@ impl Library {
                 }
             }
         }
-        db.version = 4;
-        let lib = Self { clips, ready, thumbs, cache, assets, exports, db_path, db: Mutex::new(db), thumbing: Mutex::new(()) };
+        if db.version < 5 {
+            // One spelling for each game, and no more browsers among them.
+            let mut changed = false;
+            for m in db.clips.values_mut() {
+                let g = m.game.as_deref().map(games::tidy).filter(|g| !g.is_empty() && !games::wrong(g));
+                changed |= g != m.game;
+                m.game = g;
+            }
+            if changed {
+                let _ = std::fs::write(data.join("library.v4-backup.json"), &text);
+            }
+        }
+        db.version = 5;
+        let lib = Self { clips, ready, thumbs, cache, assets, exports, games, db_path, db: Mutex::new(db), thumbing: Mutex::new(()) };
         lib.drop_unused_assets();
         lib
     }
@@ -293,8 +325,12 @@ impl Library {
     pub fn meta(&self, name: &str) -> Meta {
         let m = self.db.lock().unwrap().clips.get(name).cloned().unwrap_or_default();
         if m.archived.is_none() && (m.duration <= 0.0 || m.codec.is_empty()) {
-            let p = probe(&self.clips.join(name));
+            let file = self.clips.join(name);
+            let p = probe(&file);
+            // New here: the file may say which game it is.
+            let game = if m.duration <= 0.0 && m.game.is_none() { games::guess(&file, &p.note, &self.game_names()) } else { None };
             return self.update(name, |m| {
+                m.game = m.game.take().or(game);
                 m.duration = if p.duration > 0.0 { p.duration } else { m.duration };
                 if m.tracks.is_empty() {
                     let imported = m.imported;
@@ -347,8 +383,18 @@ impl Library {
     }
 
     /// Names for a new recording: "untitled", or "Clip 3 - Monitor 1" and
-    /// "Clip 3 - Monitor 2" when two monitors were recorded together.
-    pub fn new_clip_names(&self, monitors: &[u32]) -> Vec<String> {
+    /// "Clip 3 - Monitor 2" when two monitors were recorded together. `base` is what to
+    /// call it instead, if there's something better.
+    pub fn new_clip_names(&self, monitors: &[u32], base: Option<&str>) -> Vec<String> {
+        if let Some(b) = base.map(clean_title).filter(|b| !b.is_empty()) {
+            if monitors.is_empty() {
+                return vec![self.free_name(&b)];
+            }
+            // The clips of one recording keep the same number.
+            let set = |k: u32| monitors.iter().map(|m| format!("{b}{} - Monitor {m}.mp4", if k > 1 { format!(" {k}") } else { String::new() })).collect::<Vec<_>>();
+            let db = self.db.lock().unwrap();
+            return (1..).map(set).find(|l| l.iter().all(|n| self.free(&db, n))).unwrap_or_default();
+        }
         if monitors.is_empty() {
             return vec![self.free_name("untitled")];
         }
@@ -366,7 +412,9 @@ impl Library {
             let m = Meta {
                 duration: c.duration,
                 tracks: c.tracks,
-                game: c.game.map(|g| g.1),
+                exe: c.game.as_ref().map(|g| g.exe()).unwrap_or_default(),
+                game: c.game.map(|g| g.game),
+                marks: c.marks,
                 session: c.session,
                 monitor: c.monitor,
                 width: c.width,
@@ -424,8 +472,8 @@ impl Library {
         let row = |name: &str, ms: u64, size: u64, m: &Meta| {
             json!({
                 "name": name, "modified": ms, "size": size, "duration": m.duration, "sent": m.sent, "edited": m.edit.is_some(), "tracks": m.tracks.len(),
-                "audio": m.tracks, "volumes": m.edit.as_ref().map(|e| &e["volumes"]), "tagged": m.tagged,
-                "game": m.game, "categories": m.categories, "uploads": m.uploads, "favorite": m.favorite, "session": m.session, "monitor": m.monitor,
+                "audio": m.tracks, "volumes": m.edit.as_ref().map(|e| &e["volumes"]), "tagged": m.tagged, "marks": m.marks,
+                "game": m.game, "exe": m.exe, "categories": m.categories, "uploads": m.uploads, "favorite": m.favorite, "session": m.session, "monitor": m.monitor,
                 "width": m.width, "height": m.height, "fps": m.fps, "convert": !m.playable(), "archived": m.archived,
             })
         };
@@ -444,8 +492,17 @@ impl Library {
             .collect();
         projects.sort_by_key(|p| std::cmp::Reverse(p["modified"].as_u64()));
         let categories = db.categories.clone();
+        let names: std::collections::BTreeSet<&String> = db.games.iter().chain(db.clips.values().filter_map(|m| m.game.as_ref())).collect();
+        let games: Vec<Value> = names
+            .into_iter()
+            .map(|g| {
+                let icon = std::fs::metadata(games::icon_path(&self.games, g)).ok().map(|m| format!("game/{}.png?v={}", util::pct_encode(&games::plain(g)), util::modified_ms(&m)));
+                json!({ "name": g, "icon": icon, "own": db.games.contains(g) })
+            })
+            .collect();
+        let programs = db.programs.clone();
         drop(db);
-        json!({ "clips": clips, "archived": archived, "projects": projects, "categories": categories, "usedInEdits": self.referenced() })
+        json!({ "clips": clips, "archived": archived, "projects": projects, "categories": categories, "games": games, "programs": programs, "usedInEdits": self.referenced() })
     }
 
     /// Every clip with its details (for the archiver).
@@ -668,6 +725,7 @@ impl Library {
             bail!("{} isn't a video Rewind can read", src.display());
         }
         let stem = src.file_stem().map(|s| clean_title(&s.to_string_lossy())).filter(|s| !s.is_empty()).unwrap_or("untitled".into());
+        let game = games::guess(src, &p.note, &self.game_names());
         let name = self.free_name(&stem);
         let part = self.clips.join(&name).with_extension("saving");
         let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -682,7 +740,7 @@ impl Library {
         }
         {
             let mut db = self.db.lock().unwrap();
-            db.clips.insert(name.clone(), Meta { imported: true, used: now_ms(), ..Default::default() });
+            db.clips.insert(name.clone(), Meta { imported: true, game, used: now_ms(), ..Default::default() });
             self.save(&db);
         }
         let _ = std::fs::remove_file(self.thumb_path(&name));
@@ -764,6 +822,125 @@ impl Library {
             }
         }
         self.save(&db);
+    }
+
+    // ----- games -----
+
+    /// Every game there is a clip of, and the ones added by hand.
+    pub fn game_names(&self) -> Vec<String> {
+        let db = self.db.lock().unwrap();
+        db.games.iter().chain(db.clips.values().filter_map(|m| m.game.as_ref())).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// How a game is written here, if there is one by that name already.
+    fn spelled(&self, name: &str) -> Result<String> {
+        let name = games::tidy(name);
+        let p = games::plain(&name);
+        if p.is_empty() {
+            bail!("a game needs a name");
+        }
+        Ok(self.game_names().into_iter().find(|g| games::plain(g) == p).unwrap_or(name))
+    }
+
+    /// What the user said a program is: a game, or "" for none.
+    pub fn program(&self, exe: &str) -> Option<String> {
+        self.db.lock().unwrap().programs.get(exe).cloned()
+    }
+
+    /// Forget what the user said about a program.
+    pub fn forget_program(&self, exe: &str) {
+        let mut db = self.db.lock().unwrap();
+        db.programs.remove(exe);
+        self.save(&db);
+    }
+
+    /// File clips under a game, or under none ("" as its name). `always`: from now on do
+    /// the same with everything recorded from the programs they came from.
+    pub fn set_game(&self, names: &[String], game: &str, always: bool) -> Result<()> {
+        let game = if game.trim().is_empty() { String::new() } else { self.spelled(game)? };
+        let mut db = self.db.lock().unwrap();
+        for n in names {
+            let m = db.clips.entry(n.clone()).or_default();
+            m.game = Some(game.clone()).filter(|g| !g.is_empty());
+            let exe = m.exe.clone();
+            if always && !exe.is_empty() {
+                db.programs.insert(exe, game.clone());
+            }
+        }
+        self.save(&db);
+        Ok(())
+    }
+
+    pub fn add_game(&self, name: &str) -> Result<String> {
+        let game = self.spelled(name)?;
+        let mut db = self.db.lock().unwrap();
+        if !db.games.contains(&game) {
+            db.games.push(game.clone());
+        }
+        self.save(&db);
+        Ok(game)
+    }
+
+    pub fn rename_game(&self, old: &str, new: &str) -> Result<()> {
+        let to = games::tidy(new);
+        if games::plain(&to).is_empty() {
+            bail!("a game needs a name");
+        }
+        // The same letters in another case: that's what was asked for.
+        let to = if games::plain(&to) == games::plain(old) { new.trim().to_string() } else { self.spelled(&to)? };
+        let mut db = self.db.lock().unwrap();
+        for m in db.clips.values_mut().filter(|m| m.game.as_deref() == Some(old)) {
+            m.game = Some(to.clone());
+        }
+        for g in db.programs.values_mut().filter(|g| *g == old) {
+            *g = to.clone();
+        }
+        // Programs Rewind recognizes by itself would bring the old name back.
+        let exes: Vec<String> = db.clips.values().filter(|m| m.game.as_ref() == Some(&to) && !m.exe.is_empty()).map(|m| m.exe.clone()).collect();
+        for e in exes {
+            db.programs.entry(e).or_insert_with(|| to.clone());
+        }
+        db.games.retain(|g| g != old);
+        if !db.games.contains(&to) {
+            db.games.push(to.clone());
+        }
+        self.save(&db);
+        let (a, b) = (games::icon_path(&self.games, old), games::icon_path(&self.games, &to));
+        if a != b && !b.exists() {
+            let _ = std::fs::rename(a, b);
+        }
+        Ok(())
+    }
+
+    /// Take a game off the list; its clips stay. `never`: don't recognize it again.
+    pub fn remove_game(&self, name: &str, never: bool) {
+        let mut db = self.db.lock().unwrap();
+        let mut exes = Vec::new();
+        for m in db.clips.values_mut().filter(|m| m.game.as_deref() == Some(name)) {
+            m.game = None;
+            exes.push(m.exe.clone());
+        }
+        if never {
+            for g in db.programs.values_mut().filter(|g| *g == name) {
+                g.clear();
+            }
+            db.programs.extend(exes.into_iter().filter(|e| !e.is_empty()).map(|e| (e, String::new())));
+        } else {
+            db.programs.retain(|_, g| g != name);
+        }
+        db.games.retain(|g| g != name);
+        self.save(&db);
+    }
+
+    /// Give a game a picture of the user's own.
+    pub fn set_game_icon(&self, name: &str, picture: &Path) -> Result<()> {
+        let to = games::icon_path(&self.games, name);
+        let _ = std::fs::remove_file(&to);
+        make_picture(picture, &[], "scale=128:128:force_original_aspect_ratio=increase,crop=128:128,format=rgba", &to);
+        if !to.exists() {
+            bail!("that picture can't be read");
+        }
+        Ok(())
     }
 
     pub fn set_favorite(&self, names: &[String], on: bool) {
@@ -892,6 +1069,13 @@ pub struct Probe {
     pub audio_names: Vec<String>,
     /// Which of them have a single channel, like the microphone.
     pub mono: Vec<bool>,
+    /// The file's own comment. Rewind keeps the game's name there.
+    pub note: String,
+}
+
+/// FFmpeg arguments that write the game into a video, so it isn't lost with the library.
+pub fn game_note(game: Option<&str>) -> Vec<String> {
+    game.map(|g| vec!["-metadata".into(), format!("comment=Game: {g}")]).unwrap_or_default()
 }
 
 /// Read basic facts from FFmpeg's banner.
@@ -912,6 +1096,11 @@ fn parse_probe(s: &str) -> Probe {
     let mut in_audio = false;
     for line in s.lines() {
         if !line.contains("Stream #") {
+            if let (true, Some((k, v))) = (p.width == 0 && p.audio_streams == 0, line.split_once(':')) {
+                if k.trim() == "comment" {
+                    p.note = v.trim().to_string();
+                }
+            }
             if let (true, Some((k, v))) = (in_audio, line.split_once(':')) {
                 if k.trim() == "handler_name" && !v.contains("Handle") {
                     p.audio_names[p.audio_streams - 1] = v.trim().to_string();
@@ -965,15 +1154,19 @@ mod tests {
     #[test]
     fn names() {
         let (lib, d) = temp("names");
-        assert_eq!(lib.new_clip_names(&[]), ["untitled.mp4"]);
+        assert_eq!(lib.new_clip_names(&[], None), ["untitled.mp4"]);
         std::fs::write(lib.clips.join("untitled.mp4"), "x").unwrap();
-        assert_eq!(lib.new_clip_names(&[]), ["untitled (2).mp4"]);
-        assert_eq!(lib.new_clip_names(&[1, 2]), ["Clip 1 - Monitor 1.mp4", "Clip 1 - Monitor 2.mp4"]);
+        assert_eq!(lib.new_clip_names(&[], None), ["untitled (2).mp4"]);
+        assert_eq!(lib.new_clip_names(&[1, 2], None), ["Clip 1 - Monitor 1.mp4", "Clip 1 - Monitor 2.mp4"]);
         std::fs::write(lib.clips.join("Clip 7 - Monitor 2.mp4"), "x").unwrap();
-        assert_eq!(lib.new_clip_names(&[1, 2])[0], "Clip 8 - Monitor 1.mp4");
+        assert_eq!(lib.new_clip_names(&[1, 2], None)[0], "Clip 8 - Monitor 1.mp4");
+        assert_eq!(lib.new_clip_names(&[], Some("Ratchet & Clank: Rift Apart")), ["Ratchet & Clank_ Rift Apart.mp4"]);
+        assert_eq!(lib.new_clip_names(&[1, 2], Some("Ace")), ["Ace - Monitor 1.mp4", "Ace - Monitor 2.mp4"]);
+        std::fs::write(lib.clips.join("Ace - Monitor 2.mp4"), "").unwrap();
+        assert_eq!(lib.new_clip_names(&[1, 2], Some("Ace")), ["Ace 2 - Monitor 1.mp4", "Ace 2 - Monitor 2.mp4"]);
         // An archived clip keeps its name reserved.
         lib.update("untitled (2).mp4", |m| m.archived = Some(Archived::default()));
-        assert_eq!(lib.new_clip_names(&[]), ["untitled (3).mp4"]);
+        assert_eq!(lib.new_clip_names(&[], None), ["untitled (3).mp4"]);
         assert_eq!(share_title("untitled (3).mp4"), "untitled");
         assert_eq!(share_title("Ace (clutch).mp4"), "Ace (clutch)");
         assert_eq!(share_title("(2).mp4"), "(2)");
@@ -1031,6 +1224,58 @@ mod tests {
         lib.set_volumes("a.mp4", json!({ "mic": 1 })).unwrap();
         assert_eq!(lib.meta("a.mp4").edit.unwrap()["items"][0]["out"], json!(4.0));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn games_can_be_corrected() {
+        let (lib, d) = temp("games");
+        let new = |name: &str, game: &str, exe: &str| {
+            lib.update(name, |m| {
+                m.game = Some(game.into());
+                m.exe = exe.into();
+            })
+        };
+        new("a.mp4", "My Tool", "mytool.exe");
+        new("b.mp4", "My Tool", "mytool.exe");
+        new("c.mp4", "Valorant", "valorant-win64-shipping.exe");
+        lib.set_game(&["a.mp4".into()], " VALORANT ", false).unwrap();
+        assert_eq!((lib.meta("a.mp4").game.as_deref(), lib.program("mytool.exe")), (Some("Valorant"), None));
+        lib.set_game(&["b.mp4".into()], "Tool: the game", true).unwrap();
+        assert_eq!(lib.program("mytool.exe").as_deref(), Some("Tool: the game"));
+        lib.set_game(&["b.mp4".into()], "", true).unwrap();
+        assert_eq!((lib.meta("b.mp4").game, lib.program("mytool.exe").as_deref()), (None, Some("")));
+        lib.forget_program("mytool.exe");
+        assert_eq!(lib.program("mytool.exe"), None);
+        // A renamed game keeps its name for the clips to come.
+        lib.rename_game("Valorant", "Valo with friends").unwrap();
+        assert_eq!((lib.meta("c.mp4").game.as_deref(), lib.program("valorant-win64-shipping.exe").as_deref()), (Some("Valo with friends"), Some("Valo with friends")));
+        assert!(lib.rename_game("Valo with friends", " ! ").is_err() && lib.add_game("").is_err());
+        assert_eq!(lib.add_game("valo WITH friends").unwrap(), "Valo with friends");
+        lib.add_game("Chess").unwrap();
+        assert_eq!(lib.game_names(), ["Chess", "Valo with friends"]);
+        lib.remove_game("Valo with friends", true);
+        assert_eq!((lib.meta("c.mp4").game, lib.program("valorant-win64-shipping.exe").as_deref()), (None, Some("")));
+        assert_eq!(lib.game_names(), ["Chess"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn older_libraries_get_one_spelling_for_each_game() {
+        let d = std::env::temp_dir().join(format!("rewind-test-v4-{}", util::qpc_hns()));
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        let old = json!({ "version": 4, "clips": { "a.mp4": { "game": "VALORANT  " }, "b.mp4": { "game": "Brave Browser" }, "c.mp4": { "game": "Elden Ring" }, "d.mp4": {} } });
+        std::fs::write(d.join("data").join("library.json"), old.to_string()).unwrap();
+        let lib = Library::new(d.join("clips"), &d.join("data"));
+        let game = |n: &str| lib.meta(n).game;
+        assert_eq!((game("a.mp4").as_deref(), game("b.mp4"), game("c.mp4").as_deref(), game("d.mp4")), (Some("Valorant"), None, Some("Elden Ring"), None));
+        assert!(d.join("data").join("library.v4-backup.json").exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_game_is_read_from_the_file() {
+        let p = parse_probe("Input #0, mov, from 'x.mp4':\n  Metadata:\n    major_brand     : isom\n    comment         : Game: Half-Life: Alyx\n  Duration: 00:00:05.00, start: 0.0\n  Stream #0:0[0x1](und): Video: h264 (High), yuv420p(tv, bt709), 1280x720, 60 fps\n    Metadata:\n      comment         : not this one\n");
+        assert_eq!(p.note, "Game: Half-Life: Alyx");
     }
 
     #[test]

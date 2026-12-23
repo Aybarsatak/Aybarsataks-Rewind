@@ -213,6 +213,8 @@ fn from_colors(p: &Probe) -> &'static str {
 
 pub struct Rendered {
     pub duration: f64,
+    /// The game it's about, if all of it is about one.
+    pub game: Option<String>,
 }
 
 pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: Option<f64>, cancel: &Cancel, progress: &dyn Fn(f64)) -> Result<Rendered> {
@@ -435,6 +437,10 @@ pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: 
         let kbps = max_mb.map(|mb| ((mb * 8000.0 * 0.92) / total.max(1.0) - 192.0).clamp(800.0, 40000.0));
         c.args(enc.export_args(kbps)).args(SDR_TAGS);
     }
+    let mut games: Vec<&String> = media.iter().filter_map(|m| m.meta.as_ref()?.game.as_ref()).collect();
+    games.dedup();
+    let game = (games.len() == 1).then(|| games[0].clone());
+    c.args(crate::library::game_note(game.as_deref()));
     c.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", &format!("{total:.3}")]);
     c.arg(out);
     let r = run(c, total, Some(cancel), progress);
@@ -443,11 +449,11 @@ pub fn render(lib: &Library, enc: Encoder, project: &Value, out: &Path, max_mb: 
         let _ = std::fs::remove_file(out);
     }
     r.context("export failed").map_err(|e| if cancel.is_set() { anyhow::anyhow!("cancelled") } else { e })?;
-    Ok(Rendered { duration: total })
+    Ok(Rendered { duration: total, game })
 }
 
 /// Run FFmpeg to the end, reporting how far it is (0-1). It must have `-progress pipe:1`.
-fn run(mut c: Command, total: f64, cancel: Option<&Cancel>, progress: &dyn Fn(f64)) -> Result<()> {
+pub fn run(mut c: Command, total: f64, cancel: Option<&Cancel>, progress: &dyn Fn(f64)) -> Result<()> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().context("FFmpeg is missing")?;
     util::tie_to_app(&child);

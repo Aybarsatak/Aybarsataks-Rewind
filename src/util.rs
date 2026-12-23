@@ -111,7 +111,7 @@ pub fn big_pipe(size: usize) -> std::io::Result<(std::os::windows::io::OwnedHand
 
 /// Is the app in front a fullscreen one (a game, most likely)?
 pub fn game_in_front() -> bool {
-    crate::apps::foreground_app().is_some()
+    crate::apps::front().is_some_and(|f| f.full)
 }
 
 /// Let background work (archiving) step aside for everything else on the PC.
@@ -326,6 +326,48 @@ pub fn set_clipboard(text: &str) -> bool {
                 return ok;
             }
             std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+    false
+}
+
+/// Put a file on the clipboard, the way Explorer does, so it can be pasted into a chat.
+pub fn set_clipboard_file(path: &Path) -> bool {
+    // Test builds can write it down instead, so that testing leaves the clipboard alone.
+    #[cfg(feature = "live-ui")]
+    if let Ok(f) = std::env::var("REWIND_CLIPPED") {
+        return std::fs::write(f, path.to_string_lossy().as_bytes()).is_ok();
+    }
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::UI::Shell::DROPFILES;
+    const CF_HDROP: u32 = 15;
+    let mut names = wide(&path.to_string_lossy());
+    names.push(0); // the list ends with an empty name
+    let head = std::mem::size_of::<DROPFILES>();
+    unsafe {
+        for _ in 0..10 {
+            if OpenClipboard(None).is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                continue;
+            }
+            let _ = EmptyClipboard();
+            let ok = (|| -> Option<()> {
+                let h = GlobalAlloc(GMEM_MOVEABLE, head + names.len() * 2).ok()?;
+                let p = GlobalLock(h) as *mut u8;
+                if p.is_null() {
+                    return None;
+                }
+                (p as *mut DROPFILES).write_unaligned(DROPFILES { pFiles: head as u32, fWide: true.into(), ..Default::default() });
+                std::ptr::copy_nonoverlapping(names.as_ptr() as *const u8, p.add(head), names.len() * 2);
+                let _ = GlobalUnlock(h);
+                SetClipboardData(CF_HDROP, Some(HANDLE(h.0))).ok()?;
+                Some(())
+            })()
+            .is_some();
+            let _ = CloseClipboard();
+            return ok;
         }
     }
     false
@@ -559,4 +601,51 @@ pub fn pct_decode(s: &str) -> String {
 /// A plain file name with no path parts, safe to join onto our folders.
 pub fn safe_name(s: &str) -> bool {
     !s.is_empty() && !s.contains(['/', '\\', ':']) && !s.contains("..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a window station of its own, which has its own clipboard, so what the user copied
+    /// stays. Needs a process of its own: `cargo test --release clipboard -- --ignored`
+    #[test]
+    #[ignore]
+    fn clipboard_text_and_files() {
+        use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const std::ffi::c_void) -> isize;
+            fn SetProcessWindowStation(station: isize) -> i32;
+        }
+        unsafe {
+            let station = CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null());
+            assert!(station != 0 && SetProcessWindowStation(station) != 0, "no window station of its own");
+            assert!(OpenClipboard(None).is_ok() && GetClipboardData(13).is_err(), "this one starts empty");
+            let _ = CloseClipboard();
+
+            let p = Path::new(r"C:\Clips\Größe ü – 日本 (Discord).mp4");
+            assert!(set_clipboard_file(p));
+            OpenClipboard(None).unwrap();
+            let h = GetClipboardData(15).unwrap();
+            let mut b = [0u16; 300];
+            assert_eq!(DragQueryFileW(HDROP(h.0), u32::MAX, None), 1, "exactly one file");
+            let n = DragQueryFileW(HDROP(h.0), 0, Some(&mut b)) as usize;
+            assert_eq!(String::from_utf16_lossy(&b[..n]), p.to_string_lossy());
+            let _ = CloseClipboard();
+
+            assert!(set_clipboard("https://medal.tv/ü"));
+            OpenClipboard(None).unwrap();
+            assert!(GetClipboardData(15).is_err(), "the file is gone");
+            let h = HGLOBAL(GetClipboardData(13).unwrap().0);
+            let t = GlobalLock(h) as *const u16;
+            let n = (0..100).take_while(|&i| *t.add(i) != 0).count();
+            assert_eq!(String::from_utf16_lossy(std::slice::from_raw_parts(t, n)), "https://medal.tv/ü");
+            let _ = GlobalUnlock(h);
+            let _ = CloseClipboard();
+        }
+    }
 }

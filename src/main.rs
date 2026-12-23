@@ -3,19 +3,26 @@
 mod apps;
 mod archive;
 mod audio;
+mod auto;
+mod chat;
 mod config;
 mod crypto;
 mod display;
 mod encoder;
 mod feedback;
+mod games;
 mod grab;
 mod hotkeys;
+mod inbox;
+mod lab;
 mod library;
 mod notify;
 mod recorder;
 mod render;
 mod share;
 mod shot;
+mod social;
+mod socket;
 mod sound;
 mod toast;
 mod ui;
@@ -29,26 +36,31 @@ mod youtube;
 pub const APP_NAME: &str = "Aybarsatak's Rewind";
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowExtWindows;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 use hotkeys::{Hotkeys, Key};
 
 pub enum UserEvent {
-    /// Save a clip that ends at this clock time.
-    SaveClip(f64),
+    /// Save a clip that ends at this clock time; `Own` when Rewind does it by itself.
+    SaveClip(f64, Option<auto::Own>),
+    /// Remember this clock time.
+    Mark(f64),
     /// Take a screenshot; `from_app`: with the button, so hide Rewind's window for it.
     Screenshot { from_app: bool },
     ShotDone(Result<Vec<String>, String>),
     OpenUi,
     Quit,
     Js(String),
-    ClipSaved(Vec<String>),
+    /// The new clips, and what happened in them if Rewind saved them by itself.
+    ClipSaved(Vec<String>, Option<String>),
     SaveFailed(String),
     ConfigChanged,
     /// The window's title bar should match the theme.
@@ -58,8 +70,10 @@ pub enum UserEvent {
     UpdateFound(String),
     /// Show what the clip pop-up looks like.
     TestPopup,
-    /// Open the window at the updates.
-    OpenUpdates,
+    /// News from friends; a click opens the window at `goto`.
+    Popup { title: String, text: String, secs: f32, goto: String },
+    /// Open the window at a page ("updates", "chat/<id>", "clip/<id>"…).
+    GoTo(String),
 }
 
 pub struct App {
@@ -73,6 +87,28 @@ pub struct App {
     pub open_clip: Mutex<Option<String>>,
     /// The page the window should start with, if not the library.
     pub start_page: Mutex<Option<String>>,
+    /// The window's handle while it's open, or 0.
+    pub window: AtomicIsize,
+    pub social: social::Social,
+    pub chat: chat::Chat,
+    pub inbox: inbox::Inbox,
+    pub games: games::Games,
+    pub auto: auto::Auto,
+    /// How loud clips are, as far as it was measured already.
+    pub loud: lab::Known,
+}
+
+impl App {
+    pub fn window_open(&self) -> bool {
+        self.window.load(Ordering::SeqCst) != 0
+    }
+
+    /// Is Rewind's window the one in front? (The window itself only knows whether it has
+    /// the keyboard, and it doesn't once somebody clicks into the page.)
+    pub fn in_front(&self) -> bool {
+        let w = self.window.load(Ordering::SeqCst);
+        w != 0 && unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize == w
+    }
 }
 
 fn length_text(cfg: &config::Config) -> String {
@@ -132,7 +168,10 @@ fn main() {
                     }
                     *last = now;
                     sound::play();
-                    let _ = p.lock().unwrap().send_event(UserEvent::SaveClip(now));
+                    let _ = p.lock().unwrap().send_event(UserEvent::SaveClip(now, None));
+                }
+                Key::Mark => {
+                    let _ = p.lock().unwrap().send_event(UserEvent::Mark(now));
                 }
                 Key::Screenshot => {
                     let _ = p.lock().unwrap().send_event(UserEvent::Screenshot { from_app: false });
@@ -143,6 +182,9 @@ fn main() {
     let hotkey_ok = hotkeys.set(Key::Clip, &cfg.hotkey).is_ok();
     if let Err(e) = hotkeys.set(Key::Screenshot, &cfg.shot_hotkey) {
         util::log(&format!("screenshot hotkey: {e}"));
+    }
+    if let Err(e) = hotkeys.set(Key::Mark, &cfg.mark_hotkey) {
+        util::log(&format!("marking hotkey: {e}"));
     }
 
     let clips = if cfg.clips_dir.trim().is_empty() { util::videos_dir().join("Clips") } else { PathBuf::from(cfg.clips_dir.trim()) };
@@ -155,6 +197,13 @@ fn main() {
         hotkeys,
         open_clip: Mutex::new(None),
         start_page: Mutex::new(None),
+        window: AtomicIsize::new(0),
+        social: social::Social::new(&data),
+        chat: Default::default(),
+        inbox: Default::default(),
+        games: Default::default(),
+        auto: Default::default(),
+        loud: Default::default(),
     });
     if cfg.start_with_windows {
         util::set_autostart(true); // keeps the path current if Rewind was moved
@@ -162,6 +211,10 @@ fn main() {
     share::run(app.clone(), proxy.clone());
     update::schedule(app.clone(), proxy.clone());
     archive::schedule(app.clone(), proxy.clone());
+    chat::run(app.clone(), proxy.clone());
+    inbox::run(app.clone(), proxy.clone());
+    games::watch(app.clone());
+    auto::apply(&app, &proxy);
 
     // Tray icon and menu.
     let menu = Menu::new();
@@ -178,7 +231,7 @@ fn main() {
                 Some(0) => UserEvent::OpenUi,
                 Some(1) => {
                     sound::play();
-                    UserEvent::SaveClip(util::qpc_secs())
+                    UserEvent::SaveClip(util::qpc_secs(), None)
                 }
                 Some(2) => UserEvent::Screenshot { from_app: false },
                 Some(3) => UserEvent::Quit,
@@ -232,43 +285,72 @@ fn main() {
         };
         let error = |w: &Option<ui::Ui>, text: &str| notify(w, format!("window.__event('error',{})", json!(text)));
         // Rewind's own pop-up, unless its window is in front (that says it by itself).
-        let in_front = |w: &Option<ui::Ui>| w.as_ref().is_some_and(|w| w.window.is_focused());
-        let popup = |w: &Option<ui::Ui>, on: bool, title: &str, text: &str, secs: f32, click: Option<Box<dyn Fn()>>| {
-            if on && !in_front(w) {
+        let popup = |on: bool, title: &str, text: &str, secs: f32, click: Option<Box<dyn Fn()>>| {
+            if on && !app.in_front() {
                 let chrome = app.cfg.lock().unwrap().ui["chrome"].clone();
                 toast::show(title, text, &chrome, secs, click);
             }
         };
         match event {
-            Event::UserEvent(UserEvent::SaveClip(pressed)) => {
+            Event::UserEvent(UserEvent::Mark(at)) => {
+                app.rec.mark(at, "");
+                if app.in_front() {
+                    notify(&window, "window.__event('marked',null)".into());
+                } else {
+                    popup(cur.popup, "Moment marked", "Your next clip shows where it is", 1.6, None);
+                }
+            }
+            Event::UserEvent(UserEvent::SaveClip(pressed, own)) => {
+                match &own {
+                    Some(_) => sound::play(),
+                    None => app.auto.forget(),
+                }
                 let (app, p) = (app.clone(), proxy.clone());
                 let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saving clip...")));
                 notify(&window, "window.__event('saving',null)".into());
                 std::thread::spawn(move || {
-                    let _ = p.send_event(match app.rec.save_clip(pressed, &app.lib) {
-                        Ok(names) => UserEvent::ClipSaved(names),
+                    let cfg = app.cfg.lock().unwrap().clone();
+                    let mut game = app.games.of_clip(&cfg, &app.lib, pressed);
+                    // The game said itself what happened, so it's clear which one it was.
+                    if own.is_some() && cfg.detect_games && game.as_ref().is_none_or(|g| g.game != auto::GAME) {
+                        game = Some(games::Found { game: auto::GAME.into(), path: String::new() });
+                    }
+                    let why = own.as_ref().map(|o| o.why.clone());
+                    let name = match (cfg.lab("name_by_game"), &why) {
+                        (true, w) => Some(format!("{} {}{}", game.as_ref().map(|g| g.game.as_str()).unwrap_or("Clip"), &util::local_stamp()[..16], w.as_ref().map(|w| format!(" {w}")).unwrap_or_default())),
+                        (false, w) => w.clone(),
+                    };
+                    let _ = p.send_event(match app.rec.save_clip(pressed, own.map(|o| o.from), name.as_deref(), game.clone(), &app.lib) {
+                        Ok(names) => {
+                            if let Some(g) = &game {
+                                games::keep_icon(&app.lib.games, g);
+                            }
+                            UserEvent::ClipSaved(names, why)
+                        }
                         Err(e) => UserEvent::SaveFailed(e.to_string()),
                     });
                 });
             }
-            Event::UserEvent(UserEvent::ClipSaved(names)) => {
+            Event::UserEvent(UserEvent::ClipSaved(names, why)) => {
                 let titles: Vec<&str> = names.iter().map(|n| n.trim_end_matches(".mp4")).collect();
                 let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saved \"{}\"", titles.join("\", \""))));
                 let clip = names.first().map(|n| app.lib.meta(n)).unwrap_or_default();
-                let head = toast::clipped(cur.clip_seconds, clip.duration);
-                let text = match (cur.auto_upload && cur.upload_target != "none", names.len(), clip.game) {
+                // Clips nobody asked for stay on this PC until somebody shares them.
+                let upload = why.is_none() && cur.auto_upload && cur.upload_target != "none";
+                let head = why.as_ref().map(|w| format!("{w}! Rewind clipped it")).unwrap_or_else(|| toast::clipped(cur.clip_seconds, clip.duration));
+                let text = match (upload, names.len(), clip.game) {
                     (true, ..) => format!("Uploading it to {}", share::site(&cur.upload_target)),
                     (_, 2.., _) => "One clip for each monitor".into(),
                     (_, _, Some(game)) => game,
                     _ => "It's in your library".into(),
                 };
                 notify(&window, format!("window.__event('clipSaved',{})", json!(head)));
-                popup(&window, cur.popup, &head, &text, 3.5, None);
-                if cur.auto_upload && cur.upload_target != "none" {
+                popup(cur.popup, &head, &text, 3.5, None);
+                if upload {
                     for n in names {
                         let title = library::share_title(&n);
                         let source = share::Source::Clip(n);
-                        app.jobs.add(share::Request { source, target: cur.upload_target.clone(), title: String::new(), description: String::new(), privacy: String::new() }, title);
+                        app.jobs.add(share::Request { source, target: cur.upload_target.clone(), title: String::new(), description: String::new(), privacy: String::new(), send_to: Vec::new(), piece: None }, title);
                     }
                 }
             }
@@ -276,7 +358,7 @@ fn main() {
                 util::log(&format!("saving a clip failed: {err}"));
                 let _ = tray.set_tooltip(Some(format!("{APP_NAME}: couldn't save clip: {err}")));
                 error(&window, &format!("The clip wasn't saved: {err}"));
-                popup(&window, true, "The clip wasn't saved", &err, 6.0, None);
+                popup(true, "The clip wasn't saved", &err, 6.0, None);
             }
             Event::UserEvent(UserEvent::Screenshot { from_app }) => {
                 let hide = from_app && window.is_some();
@@ -303,36 +385,47 @@ fn main() {
                 match r {
                     Ok(names) => {
                         notify(&window, format!("window.__event('shot',{})", json!(names)));
-                        popup(&window, cur.popup, if names.len() > 1 { "Rewind saved your screenshots" } else { "Rewind saved your screenshot" }, if names.len() > 1 { "They're in your screenshots folder" } else { "It's in your screenshots folder" }, 3.0, None);
+                        popup(cur.popup, if names.len() > 1 { "Rewind saved your screenshots" } else { "Rewind saved your screenshot" }, if names.len() > 1 { "They're in your screenshots folder" } else { "It's in your screenshots folder" }, 3.0, None);
                     }
                     Err(e) => {
                         util::log(&format!("screenshot failed: {e}"));
                         error(&window, &format!("The screenshot failed: {e}"));
-                        popup(&window, true, "The screenshot failed", &e, 6.0, None);
+                        popup(true, "The screenshot failed", &e, 6.0, None);
                     }
                 }
             }
             Event::UserEvent(UserEvent::Notify { title, text }) => {
-                if cur.notifications && !in_front(&window) {
+                if cur.notifications && !app.in_front() {
                     notify::show(tray_window, &title, &text);
                 }
             }
             Event::UserEvent(UserEvent::UpdateFound(version)) => {
                 let p = proxy.clone();
                 let click = move || {
-                    let _ = p.send_event(UserEvent::OpenUpdates);
+                    let _ = p.send_event(UserEvent::GoTo("updates".into()));
                 };
-                popup(&window, true, &format!("Rewind {version} is out"), "Click here to see what's new and install it", 15.0, Some(Box::new(click)));
+                popup(true, &format!("Rewind {version} is out"), "Click here to see what's new and install it", 15.0, Some(Box::new(click)));
             }
             Event::UserEvent(UserEvent::TestPopup) => {
                 let secs = if cur.clip_seconds == 0 { 1800 } else { cur.clip_seconds };
                 toast::show(&toast::clipped(cur.clip_seconds, secs as f64), "This is how it looks", &app.cfg.lock().unwrap().ui["chrome"], 3.5, None);
             }
-            Event::UserEvent(UserEvent::OpenUpdates) => {
+            // While Rewind is in front, the page shows the news itself.
+            Event::UserEvent(UserEvent::Popup { title, text, goto, .. }) if app.in_front() => {
+                notify(&window, format!("window.__event('note',{})", json!({ "title": title, "text": text, "goto": goto })));
+            }
+            Event::UserEvent(UserEvent::Popup { title, text, secs, goto }) => {
+                let p = proxy.clone();
+                let click = move || {
+                    let _ = p.send_event(UserEvent::GoTo(goto.clone()));
+                };
+                popup(true, &title, &text, secs, Some(Box::new(click)));
+            }
+            Event::UserEvent(UserEvent::GoTo(place)) => {
                 if window.is_none() {
-                    *app.start_page.lock().unwrap() = Some("updates".into());
+                    *app.start_page.lock().unwrap() = Some(place.clone());
                 }
-                notify(&window, "window.__event('goto','updates')".into());
+                notify(&window, format!("window.__event('goto',{})", json!(place)));
                 let _ = proxy.send_event(UserEvent::OpenUi);
             }
             Event::UserEvent(UserEvent::ConfigChanged) => {
@@ -351,13 +444,25 @@ fn main() {
                     kept = true;
                     let _ = app.hotkeys.set(Key::Screenshot, &c.shot_hotkey);
                 }
+                if let Err(e) = app.hotkeys.set(Key::Mark, &c.mark_hotkey) {
+                    error(&window, &e);
+                    c.mark_hotkey = cur.mark_hotkey.clone();
+                    kept = true;
+                    let _ = app.hotkeys.set(Key::Mark, &c.mark_hotkey);
+                }
                 if kept {
                     config::save(&util::data_dir(), &c);
                 }
                 cur = c.clone();
                 drop(c);
+                auto::apply(&app, &proxy);
+                if let Some(w) = &window {
+                    w.keep_out_of_pictures(cur.lab("hide_window"));
+                }
                 save_item.set_text(format!("Save clip now ({})", cur.hotkey));
                 let _ = tray.set_tooltip(Some(tooltip(&cur, hotkey_ok)));
+                app.chat.poke(&app);
+                app.inbox.poke();
                 notify(&window, "window.__event('settings',null)".into());
             }
             Event::UserEvent(UserEvent::Chrome(c)) => {
@@ -372,7 +477,12 @@ fn main() {
                     w.window.set_focus();
                 }
                 None => match ui::Ui::open(target, app.clone(), proxy.clone()) {
-                    Ok(w) => window = Some(w),
+                    Ok(w) => {
+                        app.window.store(w.window.hwnd(), Ordering::SeqCst);
+                        window = Some(w);
+                        app.chat.poke(&app);
+                        app.inbox.poke();
+                    }
                     Err(e) => util::log(&format!("window error: {e}")),
                 },
             },
@@ -385,6 +495,9 @@ fn main() {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 // Drop the whole WebView so it stops using memory; Rewind keeps recording in the tray.
                 window = None;
+                app.window.store(0, Ordering::SeqCst);
+                app.chat.look_at("");
+                app.chat.poke(&app);
                 *app.open_clip.lock().unwrap() = None;
                 *app.start_page.lock().unwrap() = None;
                 youtube::cancel_sign_in();

@@ -25,7 +25,8 @@ use crate::config::Config;
 use crate::display::{self, Display};
 use crate::encoder::{self, Encoder, Feed};
 use crate::grab::{Grabber, Out};
-use crate::library::{Library, NewClip, TrackInfo};
+use crate::games::Found;
+use crate::library::{game_note, Library, Mark, NewClip, TrackInfo};
 use crate::util;
 
 pub struct Recorder {
@@ -35,6 +36,8 @@ pub struct Recorder {
     /// One save at a time; a second press waits its turn.
     saving: Mutex<()>,
     counter: AtomicU32,
+    /// Moments to find again in the clips they end up in: when, and what happened.
+    marks: Mutex<VecDeque<(f64, String)>>,
 }
 
 struct Engine {
@@ -137,6 +140,19 @@ impl Take {
         let s = self.groups.last().unwrap().last().unwrap();
         s.end + self.at(s)
     }
+    /// How many seconds into the finished clip a moment is, if it's in there.
+    fn place(&self, moment: f64) -> Option<f64> {
+        let mut before = 0.0;
+        for g in &self.groups {
+            let off = self.at(&g[0]);
+            let (start, end) = (g[0].start + off, g[g.len() - 1].end + off);
+            if moment >= start && moment <= end {
+                return Some(before + moment - start);
+            }
+            before += end - start;
+        }
+        None
+    }
 }
 
 impl Recorder {
@@ -145,7 +161,7 @@ impl Recorder {
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::create_dir_all(&root);
         let engine = Engine::start(cfg.clone(), root.join("e1"));
-        Arc::new(Self { root, cfg: Mutex::new(cfg), engine: Mutex::new(engine), saving: Mutex::new(()), counter: AtomicU32::new(1) })
+        Arc::new(Self { root, cfg: Mutex::new(cfg), engine: Mutex::new(engine), saving: Mutex::new(()), counter: AtomicU32::new(1), marks: Mutex::default() })
     }
 
     /// Apply new settings; restarts recording only if a recording setting changed.
@@ -200,18 +216,27 @@ impl Recorder {
         })
     }
 
-    /// Save the buffer up to `pressed` (clock time of the key press) as new clips, one
-    /// per recorded monitor. Returns their file names.
-    pub fn save_clip(&self, pressed: f64, lib: &Library) -> Result<Vec<String>> {
-        let game = apps::foreground_app();
+    /// Save the buffer up to `pressed` (clock time of the key press) as new clips, one per
+    /// recorded monitor: the usual length, or everything since `from`. Returns their names.
+    pub fn save_clip(&self, pressed: f64, from: Option<f64>, name: Option<&str>, game: Option<Found>, lib: &Library) -> Result<Vec<String>> {
+        let marks: Vec<(f64, String)> = self.marks.lock().unwrap().iter().cloned().collect();
         let eng = self.engine.lock().unwrap().clone();
         eng.holding.fetch_add(1, Ordering::SeqCst);
         let result = {
             let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-            eng.save(pressed, game, lib)
+            eng.save(pressed, from, name, game, &marks, lib)
         };
         eng.holding.fetch_sub(1, Ordering::SeqCst);
         result
+    }
+
+    /// Remember a moment. Clips that contain it get a mark there.
+    pub fn mark(&self, at: f64, text: &str) {
+        let mut m = self.marks.lock().unwrap();
+        while m.len() >= 500 {
+            m.pop_front();
+        }
+        m.push_back((at, text.to_string()));
     }
 }
 
@@ -543,8 +568,8 @@ impl Engine {
         (!t.groups.is_empty()).then_some(t)
     }
 
-    fn save(&self, pressed: f64, game: Option<(String, String)>, lib: &Library) -> Result<Vec<String>> {
-        let from = if self.cfg.clip_seconds == 0 { f64::MIN } else { pressed - self.cfg.clip_seconds as f64 };
+    fn save(&self, pressed: f64, from: Option<f64>, name: Option<&str>, game: Option<Found>, marks: &[(f64, String)], lib: &Library) -> Result<Vec<String>> {
+        let from = from.unwrap_or(if self.cfg.clip_seconds == 0 { f64::MIN } else { pressed - self.cfg.clip_seconds as f64 });
         let mut takes: Vec<Take> = (0..self.cams.len()).filter_map(|c| self.take(c, from, pressed)).collect();
         if takes.is_empty() {
             bail!("nothing recorded yet");
@@ -575,14 +600,14 @@ impl Engine {
             }
         }
         let monitors: Vec<u32> = takes.iter().map(|t| self.cams[t.cam].monitor + 1).collect();
-        let names = lib.new_clip_names(if self.cams.len() > 1 { &monitors } else { &[] });
+        let names = lib.new_clip_names(if self.cams.len() > 1 { &monitors } else { &[] }, name);
         let session = if names.len() > 1 { format!("s{}", util::now_ms()) } else { String::new() };
         let mut saved = Vec::new();
         let mut failed = None;
         for (k, (t, name)) in takes.iter().zip(&names).enumerate() {
             let tmp = self.dir.join(format!("save-{}", util::qpc_hns()));
             std::fs::create_dir_all(&tmp)?;
-            let r = self.save_take(t, &by_exe, &tmp, &lib.clips.join(name));
+            let r = self.save_take(t, &by_exe, game.as_ref().map(|g| g.game.as_str()), &tmp, &lib.clips.join(name));
             let _ = std::fs::remove_dir_all(&tmp);
             match r {
                 Ok((duration, tracks, info)) => {
@@ -591,6 +616,7 @@ impl Engine {
                         duration,
                         tracks,
                         game: game.clone(),
+                        marks: marks.iter().filter_map(|(at, text)| Some(Mark { at: (t.place(*at)? * 10.0).round() / 10.0, text: text.clone() })).collect(),
                         session: session.clone(),
                         monitor: if self.cams.len() > 1 { monitors[k] } else { 0 },
                         width: info.w,
@@ -609,7 +635,7 @@ impl Engine {
     }
 
     /// Write one monitor's clip file.
-    fn save_take(&self, take: &Take, by_exe: &[(String, String, Vec<Arc<AudioRing>>)], tmp: &Path, out: &Path) -> Result<(f64, Vec<TrackInfo>, RunInfo)> {
+    fn save_take(&self, take: &Take, by_exe: &[(String, String, Vec<Arc<AudioRing>>)], game: Option<&str>, tmp: &Path, out: &Path) -> Result<(f64, Vec<TrackInfo>, RunInfo)> {
         let groups = &take.groups;
         // 1. Write every track's audio for every piece; find which apps actually made sound.
         let mut app_peak = vec![0i32; by_exe.len()];
@@ -665,6 +691,7 @@ impl Engine {
                 c.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
             }
             let dur = spans[gi].2;
+            c.args(game_note(game));
             c.args(["-t", &format!("{dur:.3}"), "-movflags", "+faststart", "-f", "mp4"]).arg(&piece);
             c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
             let mut child = c.spawn()?;
@@ -698,7 +725,7 @@ impl Engine {
         }
         if pieces.len() > 1 {
             let same = kinds.iter().all(|k| k.kind == info.kind);
-            let o = if same { self.join_same(&pieces, tmp, &part) } else { self.join_mixed(&pieces, &kinds, tracks.len(), &part) }?;
+            let o = if same { self.join_same(&pieces, game, tmp, &part) } else { self.join_mixed(&pieces, &kinds, tracks.len(), game, &part) }?;
             if !o.status.success() {
                 let _ = std::fs::remove_file(&part);
                 bail!("joining failed: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""));
@@ -708,21 +735,23 @@ impl Engine {
         Ok((total, tracks, info))
     }
 
-    fn join_same(&self, pieces: &[PathBuf], tmp: &Path, out: &Path) -> Result<std::process::Output> {
+    fn join_same(&self, pieces: &[PathBuf], game: Option<&str>, tmp: &Path, out: &Path) -> Result<std::process::Output> {
         let list: String = pieces.iter().map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''"))).collect();
         let lp = tmp.join("pieces.txt");
         std::fs::write(&lp, list)?;
         Ok(util::ffmpeg()
             .args(["-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
             .arg(&lp)
-            .args(["-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+            .args(["-map", "0", "-c", "copy"])
+            .args(game_note(game))
+            .args(["-movflags", "+faststart", "-f", "mp4"])
             .arg(out)
             .output()?)
     }
 
     /// The recording changed in the middle of the clip (another resolution): fit every
     /// piece to the last one's shape. This one has to re-encode.
-    fn join_mixed(&self, pieces: &[PathBuf], kinds: &[&RunInfo], tracks: usize, out: &Path) -> Result<std::process::Output> {
+    fn join_mixed(&self, pieces: &[PathBuf], kinds: &[&RunInfo], tracks: usize, game: Option<&str>, out: &Path) -> Result<std::process::Output> {
         let last = kinds.last().unwrap();
         let mut c = util::ffmpeg();
         c.args(["-loglevel", "error", "-y"]);
@@ -753,7 +782,7 @@ impl Engine {
         for t in 0..tracks {
             c.args(["-map", &format!("[a{t}]")]);
         }
-        c.args(enc.export_args(None)).args(crate::render::SDR_TAGS);
+        c.args(enc.export_args(None)).args(crate::render::SDR_TAGS).args(game_note(game));
         Ok(c.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]).arg(out).output()?)
     }
 }

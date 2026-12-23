@@ -12,9 +12,11 @@ use crate::App;
 /// folder, so nothing else the user keeps there is touched.
 const PROGRAM_FILES: [&str; 6] = ["Rewind.exe", "ffmpeg.exe", "README.txt", "LICENSE.txt", "FFmpeg-LICENSE.txt", "FFmpeg-SOURCE.txt"];
 
-/// Forget everything Rewind left outside its folders: autostart and upload sign-ins.
+/// Forget everything Rewind left outside its folders: autostart, upload sign-ins, and the
+/// file that makes Counter-Strike 2 talk to it.
 fn forget_pc_settings() {
     util::set_autostart(false);
+    crate::auto::forget_cs2();
     crate::youtube::sign_out(); // also cancels the permission at Google
     for site in ["Medal", "Streamable", "YouTubeClient"] {
         util::cred_delete(&util::cred_target(site));

@@ -33,8 +33,14 @@ window.__event = (type, d) => {
     case 'progress': { const f = progressOf.get(d.op); if (f) f(d.p); break; }
     case 'settings': loadSettings(); pollStatus(); break;
     case 'update': setUpdate(d); break;
+    case 'chat': chatEvent(d); break;
+    case 'inbox': inboxEvent(d); break;
+    case 'note': note(d); break;
+    case 'marked': say('Moment marked. Your next clip shows where it is'); break;
   }
 };
+// A picture that can't be loaded disappears, so what's under it (a letter, a color) shows.
+document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
 const fail = e => say(e.message || String(e), 'bad', 7000);
 
 let msgTimer;
@@ -43,16 +49,32 @@ function say(text, kind = '', ms = 3200) {
   clearTimeout(msgTimer); if (ms) msgTimer = setTimeout(() => m.className = '', ms);
 }
 
+let noteTimer;
+/** News that arrives while Rewind is in front: a pop-up inside the window. */
+function note(d) {
+  const n = $('#note'), shut = () => n.classList.remove('show'); n.innerHTML = `<b class="cut">${esc(d.title)}</b><span>${esc(d.text)}</span>`; n.classList.add('show');
+  n.onclick = () => { shut(); goTo(d.goto); }; clearTimeout(noteTimer); noteTimer = setTimeout(shut, 6000);
+}
+
 // ---------- text ----------
 const clock = s => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
 const size = b => b >= 1e9 ? (b / 1e9).toFixed(b >= 1e10 ? 0 : 1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
 const when = ms => new Date(ms).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
 const bare = n => n.replace(/\.mp4$/i, '');
-const SITES = {medal: 'Medal', streamable: 'Streamable', youtube: 'YouTube', export: 'a file', library: 'your library', none: 'a file'};
+const SITES = {medal: 'Medal', streamable: 'Streamable', youtube: 'YouTube', export: 'a file', library: 'your library', none: 'a file', discord: 'Discord', gif: 'a GIF'};
 const dayName = ms => {
   const d = new Date(ms), t = new Date(), days = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
   return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? d.toLocaleDateString([], {weekday: 'long'}) : d.toLocaleDateString([], {month: 'long', day: 'numeric', year: d.getFullYear() === t.getFullYear() ? undefined : 'numeric'});
 };
+const full = ms => ms ? new Date(ms).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'}) : '';
+/** How long ago something was, in few words. */
+const ago = ms => {
+  if (!ms) return ''; const s = (Date.now() - ms) / 1000, d = new Date(ms);
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : s < 604800 ? `${plural(Math.floor(s / 86400), 'day')} ago`
+    : d.toLocaleDateString([], {month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'});
+};
+const since = ms => ms ? `<time title="${esc(full(ms))}">${ago(ms)}</time>` : '';
+const short = n => { const t = (v, u) => (v < 10 ? v.toFixed(1).replace('.0', '') : Math.floor(v)) + u; return n >= 1e6 ? t(n / 1e6, 'M') : n >= 1e3 ? t(n / 1e3, 'K') : String(n || 0); };
 const lines = c => { const s = Math.min(c.width, c.height); return s ? s + 'p' : ''; };
 
 // ---------- menus and dialogs ----------
@@ -62,8 +84,8 @@ function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
 function menu(at, items) {
   closeMenu();
   const m = menuEl = document.createElement('div'); m.className = 'menu'; m.setAttribute('role', 'menu');
-  m.innerHTML = items.filter(Boolean).map((it, i, all) => { it.i = i; return it === '-' ? '<hr>' : it.label ? `<div class="lb">${esc(it.label)}</div>`
-    : `<button role="menuitem" class="${it.bad ? 'bad' : ''}" data-i="${i}">${it.on !== undefined ? icon(it.on ? 'check' : '', 'ck') : it.icon ? icon(it.icon) : ''}<span class="cut">${esc(it.text)}</span></button>`; }).join('');
+  m.innerHTML = items.filter(Boolean).map((it, i) => it === '-' ? '<hr>' : it.label ? `<div class="lb">${esc(it.label)}</div>`
+    : `<button role="menuitem" class="${it.bad ? 'bad' : ''}" data-i="${i}">${it.on !== undefined ? icon(it.on ? 'check' : '', 'ck') : it.icon ? icon(it.icon) : ''}<span class="cut">${esc(it.text)}</span></button>`).join('');
   document.body.append(m);
   const list = items.filter(Boolean), r = at.getBoundingClientRect ? at.getBoundingClientRect() : {left: at.clientX, right: at.clientX + m.offsetWidth, bottom: at.clientY, top: at.clientY};
   m.style.top = (r.bottom + 4 + m.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - m.offsetHeight - 4) : r.bottom + 4) + 'px';
@@ -110,23 +132,46 @@ const ask = (title, text, ok, bad = false) => dialog({title, html: `<p>${esc(tex
 const askText = (title, label, value, ok = 'Save') => dialog({title, ok, html: `<label class="f">${esc(label)}<input type="text" data-f="v" value="${esc(value)}" maxlength="120" spellcheck="false"></label>`}).then(v => v && v.v.trim() || null);
 
 // ---------- views ----------
-let view = 'library', S = null, status = {};
-function show(v) {
-  view = v;
-  const id = v === 'friends' ? 'friendsPage' : v;
-  for (const s of $$('.view')) { s.classList.toggle('hidden', s.id !== id); s.classList.toggle('in', s.id === id); }
+let view = 'library', viewArg = null, S = null, status = {};
+/** Pages that only exist while they're open, all in the same place: {open(arg, scrolled), close()}. */
+const PAGES = {}, pg = $('#page');
+const trail = []; // where Back leads
+function show(v, arg = null, y = 0) {
+  const p = PAGES[v], id = p ? 'page' : v, same = p && view === v;
+  if (PAGES[view]) { PAGES[view].close?.(); pg.innerHTML = ''; }
   if (v !== 'viewer') closeViewer();
+  view = v; viewArg = arg;
+  for (const s of $$('.view')) { s.classList.toggle('hidden', s.id !== id); s.classList.toggle('in', s.id === id && !same); }
+  if (p) { pg.dataset.p = v; p.open(arg, y); }
   renderNav();
   if (v === 'library') renderClips();
   if (v === 'shots') loadShots();
   if (v === 'projects') renderProjects();
   if (v === 'archive') renderArchive();
   if (v === 'settings') renderSettings();
-  if (v === 'friends') { paintFriends(); loadFriends(); }
   placeFriends();
 }
-/** Where a click on a pop-up leads. */
-function goTo(p) { if (p === 'updates' && !$('#edframe')) { show('settings'); goSection('updates'); } }
+/** Open a page so that Back returns to this one, at the same place. */
+function go(v, arg = null) {
+  trail.push({v: view, arg: viewArg, y: pg.querySelector('.scroll')?.scrollTop || 0, clip: vw && {...vw}}); if (trail.length > 40) trail.shift();
+  show(v, arg);
+}
+function back() {
+  const t = trail.pop(); if (!t) return show('library');
+  if (t.v !== 'viewer') return show(t.v, t.arg, t.y);
+  if (!clip(t.clip?.name)) return back(); openViewer(t.clip.name); vw.tab = t.clip.tab; renderPane();
+}
+const backButton = () => trail.length ? `<button class="plain sq" data-back title="Back (Alt + Left)" aria-label="Back">${icon('back')}</button>` : '';
+pg.addEventListener('click', e => { if (e.target.closest('[data-back]')) back(); });
+addEventListener('mouseup', e => { if (e.button === 3 && !$('.shade') && !$('#edframe')) { e.preventDefault(); if (trail.length) back(); else if (view === 'viewer') show('library'); } });
+/** Where a click on a pop-up leads: "updates", "chat/<id>", "clip/<id>", "person/<id>"... */
+function goTo(p) {
+  if (!p || $('#edframe')) return; const [what, id] = [p.split('/')[0], p.slice(p.indexOf('/') + 1)];
+  if (what === 'updates') { show('settings'); return goSection('updates'); }
+  if (!socialOn()) return; trail.length = 0;
+  if (what === 'chat') show('chats', {chat: id}); if (what === 'chats') show('chats'); if (what === 'clip') { show('notices'); go('watch', {id}); }
+  if (what === 'person') { show('friends'); go('person', id); } if (what === 'requests') show('friends', {tab: 'requests'}); if (what === 'notices') show('notices');
+}
 
 // ---------- recorder status ----------
 async function pollStatus() {
@@ -150,7 +195,7 @@ let clips = [], archived = [], projects = [], categories = [], usedInEdits = [],
 const picked = new Set();
 async function refresh() {
   let r; try { r = await call('list'); } catch (e) { return fail(e); }
-  ({clips, archived, projects, categories, usedInEdits} = r);
+  ({clips, archived, projects, categories, usedInEdits, games, programs} = r);
   for (const n of [...picked]) if (!clips.some(c => c.name === n)) picked.delete(n);
   if (filter.kind === 'cat' && !categories.includes(filter.value) || filter.kind === 'game' && !clips.some(c => c.game === filter.value) || filter.kind === 'friend' && !clips.some(c => passes(c, filter))) filter = {kind: 'all'};
   renderNav();
@@ -158,39 +203,46 @@ async function refresh() {
   if (view === 'projects') renderProjects();
   if (view === 'archive') renderArchive();
   if (view === 'viewer') viewerChanged();
+  if (view === 'games') gamesPaint();
 }
 const FILTERS = {all: ['All clips', 'clips', () => true], fav: ['Favorites', 'star', c => c.favorite], up: ['Shared', 'upload', c => c.uploads.length], notup: ['Not shared yet', 'eye', c => !c.uploads.length]};
-const passes = (c, f) => f.kind === 'game' ? c.game === f.value : f.kind === 'cat' ? c.categories.includes(f.value) : f.kind === 'friend' ? c.tagged.some(t => t.id === f.value) : FILTERS[f.kind][2](c);
+const passes = (c, f) => f.kind === 'game' ? c.game === f.value : f.kind === 'nogame' ? !c.game : f.kind === 'cat' ? c.categories.includes(f.value) : f.kind === 'friend' ? c.tagged.some(t => t.id === f.value) : FILTERS[f.kind][2](c);
 function visible() {
   const q = query.trim().toLowerCase(), l = Theme.layout;
   const out = clips.filter(c => passes(c, filter) && (!q || (bare(c.name) + ' ' + (c.game || '') + ' ' + c.categories.join(' ') + ' ' + c.tagged.map(t => t.name).join(' ')).toLowerCase().includes(q)));
   const by = {old: (a, b) => a.modified - b.modified, name: (a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}), long: (a, b) => b.duration - a.duration, big: (a, b) => b.size - a.size}[l.sort];
   return by ? out.sort(by) : out;
 }
-function nv(f, label, ic, n, extra = '') {
+function nv(f, label, ic, n, extra = '', pic = '') {
   const on = view === 'library' && filter.kind === f.kind && filter.value === f.value;
-  return `<button class="nv ${on ? 'on' : ''} ${ic ? '' : 'sub'}" data-f='${esc(JSON.stringify(f))}' ${extra}>${ic ? icon(ic) : ''}<span class="cut">${esc(label)}</span>${f.kind === 'cat' ? `<span class="more" data-more title="Rename or delete">${icon('dots')}</span>` : ''}<span class="n ${f.kind === 'cat' ? 'swap' : ''}">${n || ''}</span></button>`;
+  return `<button class="nv ${on ? 'on' : ''} ${ic ? '' : pic ? 'sub haspic' : 'sub'}" data-f='${esc(JSON.stringify(f))}' ${extra}>${ic ? icon(ic) : pic}<span class="cut">${esc(label)}</span>${f.kind === 'cat' ? `<span class="more" data-more title="Rename or delete">${icon('dots')}</span>` : ''}<span class="n ${f.kind === 'cat' ? 'swap' : ''}">${n || ''}</span></button>`;
 }
+/** The number next to something in the menu; `hot` ones wait for somebody. */
+const badge = (n, hot) => `<span class="n ${hot && n ? 'hot' : ''}">${n ? n > 99 ? '99+' : n : ''}</span>`;
 function renderNav() {
-  const go = (v, label, ic, n) => `<button class="nv ${view === v ? 'on' : ''}" data-v="${v}">${icon(ic)}<span>${label}</span>${v === 'settings' && upd.found ? '<span class="dotb" title="Update available"></span>' : `<span class="n">${n || ''}</span>`}</button>`;
-  const games = [...new Set(clips.map(c => c.game).filter(Boolean))].sort();
-  $('#navs').innerHTML = Object.entries(FILTERS).map(([k, [l, i, t]]) => nv({kind: k}, l, i, clips.filter(t).length)).join('')
-    + (games.length ? '<h3>Games</h3>' + games.map(g => nv({kind: 'game', value: g}, g, '', clips.filter(c => c.game === g).length)).join('') : '')
-    + `<h3>Categories<button class="plain sm sq" id="addCat" title="New category" aria-label="New category">${icon('plus')}</button></h3>`
-    + (categories.map(c => nv({kind: 'cat', value: c}, c, '', clips.filter(x => x.categories.includes(c)).length, 'data-drop')).join('') || '<p class="small muted" style="margin:0 8px">Make one, then drag clips onto it.</p>')
-    + '<h3>More</h3>' + go('friends', 'Friends', 'friends', friends?.filter(f => f.online).length) + go('shots', 'Screenshots', 'camera') + go('projects', 'Projects', 'layers', projects.length) + go('archive', 'Archive', 'archive', archived.length) + go('settings', 'Settings', 'gear')
-    + `<button class="nv" id="fbNav">${icon('comment')}<span>Feedback</span></button>`;
+  const here = k => k === 'requests' ? view === 'friends' && fr.tab === 'requests' : k === 'friends' ? view === 'friends' && fr.tab !== 'requests' : k === 'me' ? view === 'person' && viewArg === 'me' : view === k;
+  const item = (k, label, ic, n = '') => `<button class="nv ${here(k) ? 'on' : ''} ${ic ? '' : 'sub'}" data-v="${k}">${ic ? icon(ic) : ''}<span class="cut">${label}</span>${n}</button>`;
+  const shut = Theme.layout.folded, group = (k, label, body, extra = '') => `<h3><button class="fold" data-fold="${k}" aria-expanded="${!shut.includes(k)}">${icon(shut.includes(k) ? 'right' : 'down')}${label}</button>${extra}</h3>${shut.includes(k) ? '' : body}`;
+  const played = gameList().filter(g => g.n);
+  const mine = Object.entries(FILTERS).map(([k, [l, i, t]]) => nv({kind: k}, l, i, clips.filter(t).length)).join('');
+  $('#navs').innerHTML = (socialOn() ? item('home', 'Home', 'home') + item('chats', 'Messages', 'comment', badge(unreadChats(), true)) + item('notices', 'Notifications', 'bell', badge(news.unread, true))
+      + item('friends', 'Friends', 'friends', badge(friends?.filter(f => f.online).length)) + item('requests', 'Requests', '', badge(news.requests, true)) + item('featured', "Clips I'm in", 'tag') + item('me', 'My profile', 'user') + group('mine', 'My clips', mine) : mine)
+    + group('games', 'Games', played.slice(0, 8).map(g => nv({kind: 'game', value: g.name}, g.name, '', g.n, 'data-drop', gamePic(g.name, 'tiny'))).join('') + item('games', played.length > 8 ? `All ${played.length} games` : played.length ? 'All games' : 'Add games', ''))
+    + group('cats', 'Categories', categories.map(c => nv({kind: 'cat', value: c}, c, '', clips.filter(x => x.categories.includes(c)).length, 'data-drop')).join('') || '<p class="small muted" style="margin:0 8px">Make one, then drag clips onto it.</p>', `<button class="plain sm sq" id="addCat" title="New category" aria-label="New category">${icon('plus')}</button>`)
+    + group('more', 'More', item('shots', 'Screenshots', 'camera') + item('projects', 'Projects', 'layers', badge(projects.length)) + item('archive', 'Archive', 'archive', badge(archived.length))
+      + item('settings', 'Settings', 'gear', upd.found ? '<span class="dotb" title="Update available"></span>' : '') + `<button class="nv" id="fbNav">${icon('comment')}<span>Feedback</span></button>`);
 }
 $('#navs').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.id === 'addCat') return newCategory();
   if (b.id === 'fbNav') return feedback();
-  if (b.dataset.v) return show(b.dataset.v);
+  if (b.dataset.fold) { const k = b.dataset.fold, l = Theme.layout.folded; setLayout({folded: l.includes(k) ? l.filter(x => x !== k) : [...l, k]}); return renderNav(); }
+  if (b.dataset.v) { trail.length = 0; const v = b.dataset.v; return v === 'requests' ? show('friends', {tab: 'requests'}) : v === 'friends' ? show('friends', {tab: 'friends'}) : v === 'me' ? show('person', 'me') : show(v); }
   const f = JSON.parse(b.dataset.f);
   if (e.target.closest('[data-more]')) return menu(e.target.closest('[data-more]'), [
     {text: 'Rename', icon: 'edit', run: async () => { const v = await askText('Rename category', 'Name', f.value); if (v && v !== f.value) try { await call('renameCategory', {old: f.value, new: v}); if (filter.value === f.value) filter.value = v; refresh(); } catch (x) { fail(x); } }},
     {text: 'Delete (clips stay)', icon: 'trash', bad: true, run: async () => { await call('deleteCategory', {category: f.value}); refresh(); }}]);
-  filter = f; picked.clear(); show('library'); $('#clips').scrollTop = 0;
+  trail.length = 0; filter = f; picked.clear(); show('library'); $('#clips').scrollTop = 0;
 };
 async function newCategory(names = []) {
   const v = await askText('New category', 'Name', '', 'Create'); if (!v) return;
@@ -200,7 +252,8 @@ for (const [ev, on] of [['dragover', true], ['dragleave', false]]) $('#navs').ad
 $('#navs').addEventListener('drop', async e => {
   const n = e.target.closest('[data-drop]'); if (!n) return;
   e.preventDefault(); n.classList.remove('drop');
-  const names = JSON.parse(e.dataTransfer.getData('text/x-rewind') || '[]'), category = JSON.parse(n.dataset.f).value;
+  const names = JSON.parse(e.dataTransfer.getData('text/x-rewind') || '[]'), f = JSON.parse(n.dataset.f), category = f.value;
+  if (names.length && f.kind === 'game') return setGame(names, f.value);
   if (names.length) { await call('setCategory', {names, category, on: true}); say(`Added ${plural(names.length, 'clip')} to ${category}`); refresh(); }
 });
 
@@ -219,11 +272,11 @@ function renderBar() {
   if (n) {
     const all = n === visible().length;
     b.innerHTML = `<button class="plain sq sm" data-a="none" title="Clear selection" aria-label="Clear selection">${icon('x')}</button><b>${n} selected</b><button class="plain sm" data-a="all">${all ? 'Clear' : 'Select all'}</button><span class="grow"></span>
-      <button class="sm" title="Favorite" data-a="fav">${icon('star')}<span class="lbl">Favorite</span></button><button class="sm" title="Category" data-a="cat">${icon('tag')}<span class="lbl">Category</span></button><button class="sm" title="Friends" data-a="tag">${icon('friends')}<span class="lbl">Friends</span></button><button class="sm" title="Edit together" data-a="proj">${icon('layers')}<span class="lbl">Edit together</span></button>
+      <button class="sm" title="Favorite" data-a="fav">${icon('star')}<span class="lbl">Favorite</span></button><button class="sm" title="Game" data-a="game">${icon('game')}<span class="lbl">Game</span></button><button class="sm" title="Category" data-a="cat">${icon('tag')}<span class="lbl">Category</span></button><button class="sm" title="Friends" data-a="tag">${icon('friends')}<span class="lbl">Friends</span></button><button class="sm" title="Edit together" data-a="proj">${icon('layers')}<span class="lbl">Edit together</span></button>
       <button class="sm bad" title="Delete" data-a="del">${icon('trash')}<span class="lbl">Delete</span></button><span class="join"><button class="sm primary" data-a="up">${icon('upload')}${uploadLabel(n)}</button><button class="sm primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span>`;
   } else {
-    b.innerHTML = `<button class="plain sm" data-a="sort">${SORTS[l.sort]}${icon('down')}</button><button class="plain sm" data-a="group">${GROUPS[l.group]}${icon('down')}</button><span class="grow"></span>
-      <button class="plain sm" data-a="import">${icon('plus')}Import videos</button><button class="plain sm" data-a="folder">${icon('folder')}Open folder</button>
+    b.innerHTML = `<button class="plain sm" data-a="sort">${SORTS[l.sort]}${icon('down')}</button><button class="plain sm" data-a="group">${GROUPS[l.group]}${icon('down')}</button>${games.some(g => clips.some(c => c.game === g.name)) ? `<button class="plain sm" data-a="onegame"><span class="cut">${esc(filter.kind === 'game' ? filter.value : filter.kind === 'nogame' ? 'Without a game' : 'All games')}</span>${icon('down')}</button>` : ''}<span class="grow"></span>
+      ${filter.kind === 'fav' && labOn('reel') && visible().length > 1 ? `<button class="plain sm" data-a="reel">${icon('star')}Highlight reel</button>` : ''}<button class="plain sm" data-a="import">${icon('plus')}Import videos</button><button class="plain sm" data-a="folder">${icon('folder')}Open folder</button>
       <button class="sm sq plain ${l.view === 'grid' ? 'on' : ''}" data-a="grid" title="Grid" aria-label="Grid">${icon('grid')}</button><button class="sm sq plain ${l.view === 'list' ? 'on' : ''}" data-a="list" title="List" aria-label="List">${icon('list')}</button>`;
   }
 }
@@ -235,8 +288,11 @@ $('#bar1').onclick = async e => {
     case 'all': { const v = visible(); if (picked.size === v.length) picked.clear(); else v.forEach(c => picked.add(c.name)); return renderClips(); }
     case 'fav': { const on = !names.every(n => clip(n).favorite); await call('favorite', {names, on}); return refresh(); }
     case 'cat': return categoryMenu(b, names);
+    case 'game': return pickGame(names);
+    case 'onegame': return menu(b, [{text: 'All games', on: !['game', 'nogame'].includes(filter.kind), run: () => onlyGame({kind: 'all'})}, '-', ...gameList().filter(g => g.n).slice(0, 18).map(g => ({text: g.name, on: filter.value === g.name && filter.kind === 'game', run: () => onlyGame({kind: 'game', value: g.name})})), '-', {text: 'Without a game', on: filter.kind === 'nogame', run: () => onlyGame({kind: 'nogame'})}]);
     case 'tag': return tagDialog(names);
-    case 'proj': return editTogether(names);
+    case 'proj': return labOn('reel') ? menu(b, [{text: 'Edit together', icon: 'layers', run: () => editTogether(names)}, {text: 'Make a highlight reel', icon: 'star', run: () => makeReel(names)}]) : editTogether(names);
+    case 'reel': return makeReel(visible().map(c => c.name).reverse());
     case 'del': return deleteClips(names);
     case 'up': picked.clear(); renderClips(); return share(names);
     case 'upm': return shareMenu(b, names);
@@ -247,6 +303,7 @@ $('#bar1').onclick = async e => {
     case 'grid': case 'list': setLayout({view: b.dataset.a}); return renderClips();
   }
 };
+const onlyGame = f => { filter = f; renderNav(); renderClips(); $('#clips').scrollTop = 0; };
 const clip = n => clips.find(c => c.name === n);
 async function importVideos() {
   try {
@@ -268,7 +325,7 @@ function categoryMenu(at, names) {
 function card(c) {
   const j = jobs.find(j => j.clip === c.name && !j.over), up = [...new Set(c.uploads.map(u => u.target))];
   return `<div class="card ${picked.has(c.name) ? 'sel' : ''}" data-n="${esc(c.name)}" role="button" tabindex="0" draggable="true" aria-label="${esc(bare(c.name))}">
-    <div class="th"><img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy" onerror="this.remove()">
+    <div class="th"><img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy">
       <span class="len">${clock(c.duration)}</span><div class="marks">${c.edited ? '<span class="mk">Edited</span>' : ''}${up.map(t => `<span class="mk">${SITES[t]}</span>`).join('')}</div>
       <button class="pick" tabindex="-1" aria-label="Select">${icon('check')}</button><button class="fav ${c.favorite ? 'on' : ''}" tabindex="-1" aria-label="Favorite" title="Favorite">${icon('star')}</button>
       ${j ? `<div class="busy" data-job="${j.id}"><span>${esc(stage(j))}</span><div class="bar"><i style="width:${j.progress * 100}%"></i></div></div>` : ''}</div>
@@ -298,7 +355,7 @@ let fitNow = 0;
 new ResizeObserver(() => { if (view === 'library' && columns($('#clips')) !== fitNow) renderClips(); }).observe($('#clips'));
 function renderClips() {
   const list = visible(), l = Theme.layout, box = $('#clips');
-  $('#vTitle').textContent = filter.label || filter.value || FILTERS[filter.kind][0]; fitNow = columns(box);
+  $('#vTitle').textContent = filter.label || filter.value || (filter.kind === 'nogame' ? 'Without a game' : FILTERS[filter.kind][0]); fitNow = columns(box);
   $('#vCount').textContent = list.length ? `${list.length}, ${size(list.reduce((a, c) => a + c.size, 0))}` : '';
   renderBar();
   box.classList.toggle('picking', picked.size > 0); box.classList.toggle('rows', l.view === 'list');
@@ -308,9 +365,9 @@ function renderClips() {
     return;
   }
   const key = l.group === 'game' ? c => c.game || 'Desktop and other' : l.group === 'day' && ['new', 'old'].includes(l.sort) ? c => dayName(c.modified) : null;
-  if (!key) { box.innerHTML = pack([['', list]], fitNow); return; }
+  if (!key) { box.innerHTML = lookBack() + pack([['', list]], fitNow); return; }
   const g = new Map(); for (const c of list) { const k = key(c); g.has(k) ? g.get(k).push(c) : g.set(k, [c]); }
-  box.innerHTML = pack([...g], fitNow);
+  box.innerHTML = lookBack() + pack([...g], fitNow);
 }
 $('#clips').onclick = async e => {
   const c = e.target.closest('.card'); if (!c) return; const n = c.dataset.n;
@@ -323,8 +380,8 @@ $('#clips').onkeydown = e => { const c = e.target.closest('.card'); if (c && e.t
 $('#clips').oncontextmenu = e => {
   const c = e.target.closest('.card'); if (!c) return; e.preventDefault();
   const names = picked.has(c.dataset.n) ? [...picked] : [c.dataset.n], one = names.length === 1 && clip(names[0]);
-  menu(e, [one && {text: 'Open', icon: 'play', run: () => openViewer(one.name)}, one && {text: 'Edit', icon: 'edit', run: () => openEditor({clip: one.name})}, !one && {text: 'Edit together', icon: 'layers', run: () => editTogether(names)},
-    {text: uploadLabel(names.length), icon: 'upload', run: () => share(names)}, {text: 'Category', icon: 'tag', run: () => setTimeout(() => categoryMenu({clientX: e.clientX, clientY: e.clientY}, names))}, {text: 'Tag friends', icon: 'friends', run: () => tagDialog(names)}, one && {text: 'Rename', icon: 'edit', run: () => renameClip(one.name)},
+  menu(e, [one && {text: 'Open', icon: 'play', run: () => openViewer(one.name)}, one && {text: 'Edit', icon: 'edit', run: () => openEditor({clip: one.name})}, !one && {text: 'Edit together', icon: 'layers', run: () => editTogether(names)}, !one && labOn('reel') && {text: 'Make a highlight reel', icon: 'star', run: () => makeReel(names)},
+    {text: uploadLabel(names.length), icon: 'upload', run: () => share(names)}, {text: 'Game', icon: 'game', run: () => pickGame(names)}, {text: 'Category', icon: 'tag', run: () => setTimeout(() => categoryMenu({clientX: e.clientX, clientY: e.clientY}, names))}, {text: 'Tag friends', icon: 'friends', run: () => tagDialog(names)}, socialOn() && {text: 'Send to friends', icon: 'send', run: () => sendToFriends(names)}, one && {text: 'Rename', icon: 'edit', run: () => renameClip(one.name)},
     one && {text: 'Show in folder', icon: 'folder', run: () => call('showInFolder', {name: one.name}).catch(fail)}, '-', {text: 'Delete', icon: 'trash', bad: true, run: () => deleteClips(names)}]);
 };
 $('#clips').addEventListener('dragstart', e => { const c = e.target.closest('.card'); if (c) e.dataTransfer.setData('text/x-rewind', JSON.stringify(picked.has(c.dataset.n) ? [...picked] : [c.dataset.n])); });
@@ -337,10 +394,10 @@ async function renameClip(n) {
 let vw = null; // {name, tab, video, comments}
 const vEl = $('#viewer');
 function stopVideo() { const v = vEl.querySelector('video'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); } }
-function closeViewer() { if (vw) { closeSound(); stopVideo(); vEl.innerHTML = ''; vw = null; } }
+function closeViewer() { if (vw) { endComments(); closeSound(); stopVideo(); vEl.innerHTML = ''; vw = null; } }
 async function openViewer(name, at = 0) {
   const c = clip(name); if (!c) return;
-  const tab = vw?.tab || 'info'; if (vw) stopVideo();
+  const tab = vw?.tab || 'info'; if (vw) { endComments(); stopVideo(); }
   vw = {name, tab};
   if (view !== 'viewer') show('viewer');
   const mates = c.session ? clips.filter(x => x.session === c.session).sort((a, b) => a.monitor - b.monitor) : [];
@@ -358,55 +415,49 @@ async function openViewer(name, at = 0) {
     try { const p = await call('prepare', {name}, p => { const i = b.querySelector('i'); if (i) i.style.width = p * 100 + '%'; }); src = p.video.split('/').map(enc).join('/'); } catch (e) { return fail(e); }
     if (vw?.name !== name) return; b.classList.add('hidden');
   }
-  v.src = '/' + src; if (at) v.currentTime = at; openSound(c, v);
+  v.src = '/' + src; if (at) v.currentTime = at; openSound(c, v); showMoments(c, v);
 }
 function viewerChanged() {
   if (!vw) return; const c = clip(vw.name); if (!c) return show('library');
-  vEl.querySelector('[data-a=fav]').classList.toggle('on', c.favorite); if (vw.tab === 'info') renderPane();
+  vEl.querySelector('[data-a=fav]').classList.toggle('on', c.favorite); renderPane();
 }
 function renderPane() {
   const c = clip(vw.name), p = vEl.querySelector('.pane'); if (!c || !p) return;
   for (const b of vEl.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.t === vw.tab);
   if (vw.tab === 'com') return renderComments(p, c);
-  p.innerHTML = `<h3>Friends in it</h3><div class="tagged">${c.tagged.map(t => `<span class="chip">${esc(t.name)}<button data-untag="${esc(t.id)}" title="Remove" aria-label="Remove ${esc(t.name)}">${icon('x')}</button></span>`).join('')}<button class="sm" data-a="tag">${icon('friends')}Tag friends</button></div>
-    <h3>This clip</h3><dl class="facts">${[['Recorded', new Date(c.modified).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})], ['Game', c.game || 'Desktop'], ['Length', clock(c.duration)], ['Picture', c.width ? `${c.width} × ${c.height}` : ''], ['Frame rate', c.fps ? c.fps + ' fps' : ''], ['Sound tracks', c.tracks], ['Size', size(c.size)], ['Categories', c.categories.join(', ')]].filter(x => x[1]).map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
+  endComments();
+  p.innerHTML = `<h3>Game</h3><div class="tagged"><button class="gameb" data-a="game">${c.game ? gamePic(c.game) : icon('game')}<span class="cut">${esc(c.game || 'No game')}</span>${icon('edit')}</button></div>
+    ${momentChips()}<h3>Friends in it</h3><div class="tagged">${c.tagged.map(t => `<span class="chip">${esc(t.name)}<button data-untag="${esc(t.id)}" title="Remove" aria-label="Remove ${esc(t.name)}">${icon('x')}</button></span>`).join('')}<button class="sm" data-a="tag">${icon('friends')}Tag friends</button></div>
+    <h3>This clip</h3><dl class="facts">${[['Recorded', new Date(c.modified).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})], ['Length', clock(c.duration)], ['Picture', c.width ? `${c.width} × ${c.height}` : ''], ['Frame rate', c.fps ? c.fps + ' fps' : ''], ['Sound tracks', c.tracks], ['Size', size(c.size)], ['Categories', c.categories.join(', ')]].filter(x => x[1]).map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
     <p style="margin:12px 0 0"><button class="sm" data-a="folder">${icon('folder')}Show in folder</button></p>
     <h3>Shared</h3>${c.uploads.map(u => `<div class="up"><div class="grow"><b>${SITES[u.target]}</b><div class="small muted cut">${esc(u.url)}</div></div><button class="sm sq plain" data-copy="${esc(u.url)}" title="Copy link" aria-label="Copy link">${icon('copy')}</button><button class="sm sq plain" data-open="${esc(u.url)}" title="Open" aria-label="Open">${icon('external')}</button></div>`).reverse().join('') || '<p class="muted small" style="margin:0">Only on this PC so far.</p>'}`;
 }
-async function renderComments(p, c, after) {
-  const u = [...c.uploads].reverse().find(u => u.target === 'medal');
-  if (!u) { p.innerHTML = `<p class="muted" style="margin:0 0 12px;line-height:1.6">Comments people leave on Medal show up here once the clip is uploaded there.</p><button data-a="medal">${icon('upload')}Upload to Medal</button>`; return; }
-  if (!after) p.innerHTML = '<div class="bar wait"><i></i></div>';
-  const open = `<button class="sm" data-open="${esc(u.url)}">${icon('external')}Open on Medal</button>`;
-  try {
-    const r = await call('comments', {name: c.name, after}), here = () => vw?.name === c.name && vw.tab === 'com'; if (!here()) return;
-    const one = m => { const t = m.at ? new Date(m.at) : null; return `<article class="cm"><header><b class="cut">${esc(m.user)}</b>${t && !isNaN(t) ? `<time title="${esc(t.toLocaleString())}">${when(t)}</time>` : ''}</header><p>${esc(m.text)}</p>${m.replies.map(one).join('')}</article>`; };
-    const html = r.comments.map(one).join('');
-    if (after) { p.querySelector('[data-more]')?.remove(); p.querySelector('.list').insertAdjacentHTML('beforeend', html); }
-    else p.innerHTML = `<div style="display:flex;gap:6px;margin-bottom:6px"><button class="sm" data-a="recom">${icon('refresh')}Refresh</button>${open}</div><div class="list">${html || '<p class="muted">No comments yet.</p>'}</div>`;
-    if (r.next && r.comments.length) p.insertAdjacentHTML('beforeend', `<button data-more="${esc(r.next)}" style="margin-top:12px">Show more</button>`);
-  } catch (e) { if (vw?.tab === 'com') p.innerHTML = `<p class="muted" style="line-height:1.6;margin:0 0 12px">${esc(e.message)}.</p><div style="display:flex;gap:6px"><button class="sm" data-a="recom">${icon('refresh')}Try again</button>${open}</div>`; }
+async function renderComments(p, c) {
+  if (!c.uploads.some(u => u.target === 'medal')) { p.innerHTML = `<p class="muted" style="margin:0 0 12px;line-height:1.6">Likes and comments people leave on Medal show up here once the clip is uploaded there.</p><button data-a="medal">${icon('upload')}Upload to Medal</button>`; return; }
+  const id = await call('medalId', {name: c.name}).catch(() => null), here = () => vw?.name === c.name && vw.tab === 'com'; if (!here()) return;
+  if (vw.cm?.id === id) return; endComments(); p.classList.add('talk'); vw.cm = openComments(p, id);
 }
+function endComments() { vw?.cm?.close(); if (vw) vw.cm = null; vEl.querySelector('.pane')?.classList.remove('talk'); }
 vEl.onclick = async e => {
-  const b = e.target.closest('button'); if (!b || !vw) return; const n = vw.name;
+  const b = e.target.closest('button'); if (!b || !vw || e.target.closest('.talk')) return; const n = vw.name;
   if (b.dataset.mate) return b.dataset.mate !== n && openViewer(b.dataset.mate, vEl.querySelector('video').currentTime);
   if (b.dataset.t) { vw.tab = b.dataset.t; return renderPane(); }
+  if (b.dataset.jump) return jumpTo(+b.dataset.jump);
   if (b.dataset.untag) { b.disabled = true; return tag([n], clip(n).tagged.find(t => t.id === b.dataset.untag), false); }
   if (b.dataset.copy) { call('copyText', {text: b.dataset.copy}); return say('Link copied'); }
   if (b.dataset.open) return call('openUrl', {url: b.dataset.open}).catch(fail);
-  if (b.dataset.more) { b.disabled = true; return renderComments(vEl.querySelector('.pane'), clip(n), b.dataset.more); }
   switch (b.dataset.a) {
     case 'back': return show('library');
     case 'fav': await call('favorite', {names: [n], on: !clip(n).favorite}); return refresh();
     case 'cat': return categoryMenu(b, [n]);
     case 'del': return deleteClips([n]);
     case 'tag': return tagDialog([n]);
+    case 'game': return pickGame([n]);
     case 'edit': await saveSound(); return openEditor({clip: n});
     case 'up': return share([n]);
     case 'medal': return share([n], 'medal');
     case 'upm': return shareMenu(b, [n]);
     case 'folder': return call('showInFolder', {name: n}).catch(fail);
-    case 'recom': return renderPane();
   }
 };
 vEl.addEventListener('change', async e => {
@@ -422,6 +473,7 @@ let edSrc = null;
 /** what: {clip} or {project}. The editor is its own page in a frame that only exists while it's open. */
 function openEditor(what) {
   if ($('#edframe')) return; closeViewer(); edSrc = what;
+  if (jobs.length && jobs.every(j => j.over)) foldJobs(true); // it would lie on the editor's settings
   const f = document.createElement('iframe'); f.id = 'edframe'; f.title = 'Editor';
   f.src = '/editor.html?' + new URLSearchParams(what); document.body.append(f); f.onload = () => f.contentWindow.focus();
   $('#app').inert = true;
@@ -454,13 +506,13 @@ async function youtubeDialog(names, project) {
 }
 function shareMenu(at, names) {
   const go = t => () => { picked.clear(); if (view === 'library') renderClips(); share(names, t); };
-  menu(at, [{text: 'Upload to Medal', icon: 'upload', run: go('medal')}, {text: 'Upload to Streamable', icon: 'upload', run: go('streamable')}, {text: 'Upload to YouTube', icon: 'upload', run: go('youtube')}, '-',
+  menu(at, [{text: 'Upload to Medal', icon: 'upload', run: go('medal')}, {text: 'Upload to Streamable', icon: 'upload', run: go('streamable')}, {text: 'Upload to YouTube', icon: 'upload', run: go('youtube')}, socialOn() && {text: 'Send to friends', icon: 'send', run: () => sendToFriends(names)}, '-', ...labShares(names),
     {text: 'Export a file', icon: 'download', run: go('export')}, {text: 'Open the Exports folder', icon: 'folder', run: () => call('openFolder', {which: 'exports'})}]);
 }
 let jobs = [], jobSpeed = new Map(); const tidy = new Set();
 const stage = j => {
   const w = SITES[j.target] || j.target, p = Math.floor(j.progress * 100);
-  return {waiting: 'Waiting', rendering: `${['export', 'library'].includes(j.target) ? 'Exporting' : 'Preparing the video'}, ${p}%`, uploading: `Uploading to ${w}, ${p}%`, finishing: `${w} is finishing up`, cancelling: 'Cancelling', cancelled: 'Cancelled', done: j.note || `Uploaded to ${w}`, error: j.error}[j.stage] || j.stage;
+  return {waiting: 'Waiting', rendering: `${{export: 'Exporting', library: 'Exporting', discord: 'Making it small enough', gif: 'Making the GIF'}[j.target] || 'Preparing the video'}, ${p}%`, uploading: `Uploading to ${w}, ${p}%`, finishing: `${w} is finishing up`, cancelling: 'Cancelling', cancelled: 'Cancelled', done: j.note || `Uploaded to ${w}`, error: j.error}[j.stage] || j.stage;
 };
 function speed(j) {
   if (j.stage !== 'uploading') { jobSpeed.delete(j.id); return ''; }
@@ -490,11 +542,12 @@ function setJobs(l) {
   // A finished job without a link to copy tidies itself away.
   for (const j of l) if (j.stage === 'done' && !j.url && !tidy.has(j.id)) { tidy.add(j.id); setTimeout(() => call('dismissJob', {id: j.id}), 9000); }
 }
+const foldJobs = on => { $('#jobs').classList.toggle('shut', on); const b = $('#jobs [data-shut]'); if (b) b.innerHTML = icon(on ? 'plus' : 'minus'); };
 $('#jobs').onclick = e => {
   const b = e.target.closest('button'); if (!b) return; const id = +b.closest('[data-j]')?.dataset.j;
   if ('cancel' in b.dataset) { b.disabled = true; call('cancelJob', {id}).catch(fail); }
   if ('x' in b.dataset) call('dismissJob', {id}); if ('clear' in b.dataset) call('dismissJob');
-  if ('retry' in b.dataset) call('retryJob', {id}); if ('shut' in b.dataset) { $('#jobs').classList.toggle('shut'); b.innerHTML = icon($('#jobs').classList.contains('shut') ? 'plus' : 'minus'); }
+  if ('retry' in b.dataset) call('retryJob', {id}); if ('shut' in b.dataset) foldJobs(!$('#jobs').classList.contains('shut'));
   if (b.dataset.copy) { call('copyText', {text: b.dataset.copy}); say('Link copied'); } if (b.dataset.open) call('openUrl', {url: b.dataset.open}).catch(fail);
 };
 
@@ -537,7 +590,7 @@ $('#arSet').innerHTML = icon('gear') + 'Archive settings'; $('#arSet').onclick =
 function renderArchive() {
   const before = archived.reduce((a, c) => a + c.archived.before, 0), after = archived.reduce((a, c) => a + c.archived.after, 0);
   $('#arCount').textContent = archived.length ? `${archived.length}, ${size(after)} (${size(Math.max(0, before - after))} saved)` : '';
-  $('#arList').innerHTML = archived.length ? `<div class="rows"><div class="cards">${archived.map(c => `<div class="card" data-n="${esc(c.name)}" style="grid-template-columns:104px minmax(0,1fr) auto;cursor:default"><div class="th"><img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy" onerror="this.remove()"><span class="len">${clock(c.duration)}</span></div>
+  $('#arList').innerHTML = archived.length ? `<div class="rows"><div class="cards">${archived.map(c => `<div class="card" data-n="${esc(c.name)}" style="grid-template-columns:104px minmax(0,1fr) auto;cursor:default"><div class="th"><img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy"><span class="len">${clock(c.duration)}</span></div>
       <div class="inf"><b class="cut">${esc(bare(c.name))}</b><small class="cut">Recorded ${when(c.modified)}, archived ${when(c.archived.at)}, ${size(c.archived.before)} to ${size(c.archived.after)}</small></div>
       <span style="display:flex;gap:6px"><button class="sm" data-a="restore">${icon('restore')}Restore</button><button class="sm sq plain" data-a="find" title="Show the ZIP file" aria-label="Show the ZIP file">${icon('folder')}</button><button class="sm sq plain bad" data-a="del" title="Delete" aria-label="Delete">${icon('trash')}</button></span></div>`).join('')}</div></div>`
     : `<div class="empty"><h2>Nothing archived</h2>Rewind can pack clips you haven't used for months into ZIP files. It's ${S?.config.archive ? `on: clips unused for ${S.config.archive_months} months go here` : 'off until you switch it on in Settings'}.</div>`;
@@ -596,7 +649,8 @@ async function feedback() {
 // ---------- keys ----------
 addEventListener('keydown', e => {
   if (e.target.matches?.('input,textarea,select') || $('.shade') || $('#edframe')) return;
-  if (e.key === 'Escape') { if (picked.size) { picked.clear(); renderClips(); } else if (view === 'viewer') show('library'); }
+  if (e.key === 'Escape') { if (picked.size) { picked.clear(); renderClips(); } else if (view === 'viewer') show('library'); else if (trail.length && !document.fullscreenElement) back(); }
+  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); if (trail.length) back(); else if (view === 'viewer') show('library'); }
   if (view === 'library' && e.ctrlKey && e.key === 'a') { e.preventDefault(); visible().forEach(c => picked.add(c.name)); renderClips(); }
   if (view === 'library' && e.ctrlKey && e.key === 'f') { e.preventDefault(); $('#search').focus(); }
   if (view === 'library' && e.key === 'Delete' && picked.size) deleteClips([...picked]);

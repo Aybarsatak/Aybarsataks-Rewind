@@ -291,8 +291,8 @@ function renderBin() {
   for (const b of $$('[data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
   const tile = (m, d, cls, pic, nm, l) => `<div class="md ${cls}" draggable="true" data-m='${esc(JSON.stringify(d))}' title="${esc(nm)}"><div class="th">${pic}${l ? `<span class="len">${app.clock(l)}</span>` : ''}</div><span class="nm cut">${esc(bare(nm))}</span><button class="add" title="Add to the timeline" aria-label="Add ${esc(bare(nm))} to the timeline">${icon('plus')}</button></div>`;
   $('#binList').innerHTML = tab === 'media'
-    ? P.media.map(m => tile(m, {asset: m.asset}, m.kind === 'audio' ? '' : 'pic', m.kind === 'audio' ? icon('music') : `<img src="/asset/${enc(m.asset + (m.kind === 'image' ? '' : '.jpg'))}" alt="" loading="lazy" draggable="false" onerror="this.remove()">${m.kind === 'gif' ? '<span class="marks"><span class="mk">GIF</span></span>' : ''}`, m.name, m.kind === 'image' ? 0 : m.duration)).join('') || '<p class="hint">Import videos, GIFs, pictures and sounds from your PC. They show up here, and you can use each one as often as you like.</p>'
-    : app.clips.slice(0, 200).map(c => tile(c, {clip: c.name}, '', `<img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy" draggable="false" onerror="this.remove()">`, c.name, c.duration)).join('') || '<p class="hint">Your clips show up here.</p>';
+    ? P.media.map(m => tile(m, {asset: m.asset}, m.kind === 'audio' ? '' : 'pic', m.kind === 'audio' ? icon('music') : `<img src="/asset/${enc(m.asset + (m.kind === 'image' ? '' : '.jpg'))}" alt="" loading="lazy" draggable="false">${m.kind === 'gif' ? '<span class="marks"><span class="mk">GIF</span></span>' : ''}`, m.name, m.kind === 'image' ? 0 : m.duration)).join('') || '<p class="hint">Import videos, GIFs, pictures and sounds from your PC. They show up here, and you can use each one as often as you like.</p>'
+    : app.clips.slice(0, 200).map(c => tile(c, {clip: c.name}, '', `<img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy" draggable="false">`, c.name, c.duration)).join('') || '<p class="hint">Your clips show up here.</p>';
 }
 /** Put a clip or imported file on the timeline. lane: 'i' main track, 'o' on top, 's' sound. */
 async function place(m, lane, t, index) {
@@ -308,6 +308,8 @@ async function place(m, lane, t, index) {
   try { wait(src.has(key(it)) ? '' : 'Opening'); const s = await source(it); if (!a || a.kind !== 'image') it.out = s.duration || it.out; } catch (e) { wait(''); return app.fail(e); } wait('');
   edit(() => { const n = index ?? P.items.length; P.items.splice(n, 0, it); sel = {id: it.id}; T = startOf(n); });
 }
+// A picture that can't be loaded disappears, so its tile stays plain.
+$('#binList').addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
 $('#binList').onclick = e => { const m = e.target.closest('.md'); if (m && e.target.closest('.add')) place(JSON.parse(m.dataset.m)); };
 $('#binList').ondblclick = e => { const m = e.target.closest('.md'); if (m && !e.target.closest('.add')) place(JSON.parse(m.dataset.m)); };
 $('#binList').addEventListener('dragstart', e => { const m = e.target.closest('.md'); if (m) { e.dataTransfer.setData('text/x-media', m.dataset.m); e.dataTransfer.effectAllowed = 'copy'; } });
@@ -413,7 +415,7 @@ const on = (id, f) => $('#' + id).onclick = f, frame = n => { if (playing) stop(
 on('back', leave); on('undo', () => history(undoS, redoS)); on('redo', () => history(redoS, undoS)); on('play', () => playing ? stop() : play()); on('toStart', () => frame(-1)); on('toEnd', () => frame(1));
 on('split', split); on('trimL', () => trim(true)); on('trimR', () => trim(false)); on('dup', dup); on('del', del); on('import', importFiles); on('addText', addText); on('toLib', () => send('library')); on('share', () => send());
 on('zIn', () => setZoom(+$('#zoom').value + 12)); on('zOut', () => setZoom(+$('#zoom').value - 12)); const snapBtn = () => $('#snap').classList.toggle('on', snapOn); on('snap', () => { snapOn = !snapOn; snapBtn(); }); snapBtn();
-on('shareMore', e => app.menu(e.currentTarget, [{text: 'Upload to Medal', icon: 'upload', run: () => send('medal')}, {text: 'Upload to Streamable', icon: 'upload', run: () => send('streamable')}, {text: 'Upload to YouTube', icon: 'upload', run: () => send('youtube')}, '-', {text: 'Export a file', icon: 'download', run: () => send('export')}]));
+on('shareMore', e => app.menu(e.currentTarget, [{text: 'Upload to Medal', icon: 'upload', run: () => send('medal')}, {text: 'Upload to Streamable', icon: 'upload', run: () => send('streamable')}, {text: 'Upload to YouTube', icon: 'upload', run: () => send('youtube')}, '-', app.S.config.lab?.discord && {text: 'Copy for Discord', icon: 'copy', run: () => send('discord')}, {text: 'Export a file', icon: 'download', run: () => send('export')}]));
 $('#zoom').oninput = () => setZoom(+$('#zoom').value); $('#aspect').onchange = e => edit(() => P.aspect = e.target.value);
 $('#title').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 $('#title').onchange = async e => {

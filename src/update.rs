@@ -323,7 +323,7 @@ pub fn schedule(app: Arc<App>, proxy: EventLoopProxy<UserEvent>) {
                 let v = app.update.state.lock().unwrap().found.as_ref().map(|r| r.version.clone()).unwrap_or_default();
                 let known = told.as_ref().is_some_and(|(t, at)| *t == v && at.elapsed() < Duration::from_secs(24 * 3600));
                 // Not in the middle of a game: that can wait until it's over.
-                if !known && crate::apps::foreground_app().is_none() {
+                if !known && !crate::util::game_in_front() {
                     let _ = proxy.send_event(UserEvent::UpdateFound(v.clone()));
                     told = Some((v, Instant::now()));
                 }

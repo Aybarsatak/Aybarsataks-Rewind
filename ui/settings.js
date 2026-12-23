@@ -1,6 +1,6 @@
 // The settings page, themes and start-up.
 'use strict';
-const SECTIONS = [['recording', 'Recording', 'monitor'], ['keys', 'Hotkeys and sounds', 'sound'], ['shotset', 'Screenshots', 'camera'], ['sharing', 'Sharing and accounts', 'upload'], ['storage', 'Storage and archive', 'archive'],
+const SECTIONS = [['recording', 'Recording', 'monitor'], ['keys', 'Hotkeys and sounds', 'sound'], ['shotset', 'Screenshots', 'camera'], ['lab', 'Extra clip settings', 'clips'], ['sharing', 'Sharing and accounts', 'upload'], ['people', 'Friends and privacy', 'friends'], ['storage', 'Storage and archive', 'archive'],
   ['look', 'Appearance', 'palette'], ['updates', 'Updates', 'refresh'], ['about', 'General', 'gear']];
 const LENGTHS = [[15, '15 s'], [30, '30 s'], [60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [0, 'Whole session']];
 
@@ -14,14 +14,14 @@ let medalChallenge = null, archive = null, listening = '', paneSec = 'recording'
 async function loadSettings() {
   try { S = await call('getSettings'); } catch (e) { return fail(e); }
   if (view === 'settings') renderSettings(); if (view === 'library') renderBar();
-  if (!S.medal !== !friends || !S.medal) loadFriends(true);
+  socialStart();
 }
 async function save(config, quiet) {
   try {
     const r = await call('setSettings', {config}); S = r.settings;
     if (r.restarted && !quiet) say('Recording restarted with the new settings'); pollStatus();
   } catch (e) { fail(e); }
-  if (view === 'settings') renderSettings();
+  if (view === 'settings') renderSettings(); if ('social' in config) { socialStart(); renderNav(); }
 }
 function goSection(id) { paneSec = id; const e = $('#s-' + id), b = $('.set'); if (e) { b.scrollTop = e.offsetTop - b.offsetTop - 14; markSection(); } }
 function markSection() {
@@ -48,6 +48,7 @@ function renderSettings() {
     ${mons.length > 1 ? row('Record two monitors at once', 'One key press saves a clip of each, named “Clip 1 - Monitor 1” and “Clip 1 - Monitor 2”. Uses about twice the disk space and graphics card work.', sw('dual', c.dual, 'Record two monitors')) + (c.dual ? row('Second monitor', '', sel('monitor2', mons.filter(m => m.index !== c.monitor).map(m => [m.index, m.label]), c.monitor2), 'sub2') : '') : ''}
     ${row('Video encoder', status.encoder ? `In use: ${esc(status.encoder)}` : 'Automatic uses your graphics card', sel('encoder', [['auto', 'Automatic'], ['nvidia', 'NVIDIA (NVENC)'], ['amd', 'AMD (AMF)'], ['intel', 'Intel (Quick Sync)'], ['cpu', 'Processor (slower)']], c.encoder))}
     ${row('Apps without their own sound track', 'For audio routers that replay everything, like SteelSeries Sonar. Program names separated by commas.', `<input type="text" id="ignore" value="${esc(c.ignore_apps.join(', '))}" style="width:300px">`)}
+    <h3 class="sh">Games</h3>${gameRows(c)}
   </section>
 
   <section class="sec" id="s-keys"><h2>Hotkeys and sounds</h2>
@@ -64,12 +65,16 @@ function renderSettings() {
     ${row('Save to', esc(S.shotsDir), `<button data-do="shotsdir">Change</button>${c.shots_dir ? '<button data-do="shotsdef">Default</button>' : ''}<button data-do="shotsopen" title="Open folder" aria-label="Open folder" class="sq">${icon('folder')}</button>`)}
   </section>
 
+  <section class="sec" id="s-lab"><h2>Extra clip settings</h2>${labRows(c)}</section>
+
   <section class="sec" id="s-sharing"><h2>Sharing and accounts</h2>
     ${row('Upload button sends clips to', '', seg('upload_target', [['medal', 'Medal'], ['streamable', 'Streamable'], ['youtube', 'YouTube'], ['none', 'A file']], c.upload_target))}
     ${row('Upload every new clip by itself', 'Right after it is saved', sw('auto_upload', c.auto_upload, 'Automatic upload'))}
     ${row('Copy the link when an upload finishes', '', sw('copy_link', c.copy_link, 'Copy link'))}
     ${accounts(c)}
   </section>
+
+  <section class="sec" id="s-people"><h2>Friends and privacy</h2>${people(c)}</section>
 
   <section class="sec" id="s-storage"><h2>Storage and archive</h2>
     ${row('Clips folder', esc(c.clips_dir || S.clipsDir) + (c.clips_dir && c.clips_dir !== S.clipsDir ? '<br>Used after Rewind restarts' : ''), `<button data-do="clipsdir">Change</button>${c.clips_dir ? '<button data-do="clipsdef">Default</button>' : ''}<button data-do="clipsopen" class="sq" title="Open folder" aria-label="Open folder">${icon('folder')}</button>`)}
@@ -90,7 +95,7 @@ function renderSettings() {
     ${row(`Rewind ${esc(S.version)}${S.profile ? ` (${esc(S.profile)})` : ''}`, 'Free and open source, MIT license', '<button data-do="github">GitHub page</button>')}
     ${row('Delete everything', 'Removes Rewind, its shortcuts, settings and sign-ins from this PC', '<button class="bad" data-do="wipe">Delete everything</button>')}
   </section></div></div>`;
-  renderLook(); renderUpdates(); renderArchiveInfo();
+  renderLook(); renderUpdates(); renderArchiveInfo(); renderPrivacy(); gameSeen(); autoSeen();
   const b = $('.set'); if (keep != null) b.scrollTop = keep; b.onscroll = markSection; markSection();
   if (focus) document.getElementById(focus)?.focus();
 }
@@ -102,7 +107,7 @@ function accounts(c) {
   h += S.medal ? row('Medal', `Signed in (account ${esc(S.medal)})`, '<button data-do="medalout">Sign out</button>')
     : medalChallenge ? row('Medal', 'Enter the code from your authenticator app', `${input('mCode', 'text', '123456', 'one-time-code', 110)}<label style="display:flex;gap:6px;align-items:center" class="small"><input type="checkbox" id="mRec">Recovery code</label><button class="primary" data-do="medalcode">Verify</button><button data-do="medalcancel">Cancel</button>`)
     : row('Medal', 'Not signed in', input('mLogin', 'text', 'Email or username', 'username') + input('mPass', 'password', 'Password', 'current-password') + '<button class="primary" data-do="medalin">Sign in</button>');
-  h += row('Who sees Medal clips', 'Unlisted clips can only be watched with the link', seg('medal_public', [[false, 'Unlisted'], [true, 'Public']], c.medal_public), 'sub2');
+  h += row('Who sees new clips on Medal', 'For friends only, choose “Only with the link” and send them the clip', seg('medal_privacy', [['public', 'Everyone'], ['unlisted', 'Only with the link'], ['private', 'Only me']], c.medal_privacy), 'sub2');
   h += '<p class="small muted" style="margin:10px 0">Medal has no official way for other apps to upload, so Rewind talks to it the way Medal\'s own app does. It can stop working when Medal changes something. Your password only goes to Medal and isn\'t kept. If you sign in to Medal with Google or Discord, set a Medal password first.</p>';
   h += S.streamable ? row('Streamable', 'Signed in as ' + esc(S.streamable), '<button data-do="strout">Sign out</button>')
     : row('Streamable', 'Not signed in. Your login is kept in Windows Credential Manager because Streamable needs it for every upload.', input('sEmail', 'email', 'Email', 'username') + input('sPass', 'password', 'Password', 'current-password') + '<button class="primary" data-do="strin">Sign in</button>');
@@ -121,6 +126,42 @@ async function youtubeSetup() {
     <p class="small">Both are kept in Windows Credential Manager. Until Google has reviewed a project, videos uploaded through it stay private, and the sign-in runs out after 7 days while the consent screen is in testing.</p>`,
     ready: f => f.querySelectorAll('[data-url]').forEach(a => a.onclick = () => call('openUrl', {url: a.dataset.url}).catch(fail)), check: v => call('youtubeClient', v)});
   if (v) loadSettings();
+}
+
+// ---------- friends and privacy ----------
+const TELL = [['alert_messages', 'New messages', ''], ['alert_requests', 'Friend requests', 'New ones, and when somebody accepts yours'], ['alert_comments', 'Comments on your clips', ''], ['alert_replies', 'Replies to your comments', 'And when somebody mentions you'], ['alert_likes', 'Likes', 'On your clips and comments'], ['alert_tags', 'Being tagged in a clip', ''], ['alert_friend_clips', 'New clips from friends', '']];
+function people(c) {
+  const main = row('Friends, feed and messages', 'They come from your Medal account. Switched off, Rewind asks Medal for none of it and the pages disappear.', sw('social', c.social, 'Friends, feed and messages')); if (!c.social) return main;
+  return main + row('Keep looking while this window is closed', 'So messages and requests reach you while you play. It needs next to no memory.', sw('social_background', c.social_background, 'Keep looking in the background'))
+    + `<h3 class="sh">Pop-ups</h3>` + TELL.map(([k, t, n]) => row(t, n, sw(k, c[k], t))).join('') + row('Wait while I play', 'In a full-screen game, only the one about your saved clip is shown. The others wait in Notifications.', sw('quiet_in_game', c.quiet_in_game, 'No pop-ups in games'))
+    + `<h3 class="sh">What others can do and see</h3><div id="privBox"></div>`;
+}
+let priv = null, privAt = 0, privErr = '', privFor = '';
+async function renderPrivacy(fresh) {
+  const box = $('#privBox'); if (!box) return; if (!signedIn()) { box.innerHTML = row('Your Medal account', 'These settings belong to it', '<button data-s="sharing">Sign in to Medal</button>'); return; }
+  if (privFor !== S.medal) { priv = null; privErr = ''; privFor = S.medal; privAt = 0; } privPaint(); if (!fresh && Date.now() - privAt < 6e4) return; privAt = Date.now();
+  try { priv = {...await medal('privacy'), hidden: await medal('hiddenCount')}; privErr = ''; } catch (e) { privErr = e.message; } privPaint();
+}
+function privPaint() {
+  const box = $('#privBox'), p = priv; if (!box) return; const opt = (k, o, cur) => seg('', o, cur).replace('data-seg=""', `data-priv="${k}"`), wait = privErr ? '<button data-do="privagain">Try again</button>' : '<div class="bar wait" style="width:120px"><i></i></div>';
+  const tick = (k, on, t) => `<label class="switch"><input type="checkbox" data-priv="${k}" ${on ? 'checked' : ''} aria-label="${esc(t)}"><span></span></label>`;
+  box.innerHTML = (privErr ? `<p class="small" style="color:var(--bad)">${esc(privErr)}.</p>` : '')
+    + row('Who can tag you in clips', 'You\'re told about each one and decide whether to keep it', p ? opt('tags', [['EVERYONE', 'Everyone'], ['FOLLOWING', 'People I follow'], ['NOBODY', 'Nobody']], p.tags) : wait)
+    + row('Who can message you', 'Others can\'t start a conversation with you', p ? opt('chatsOnlyFollowing', [[false, 'Everyone'], [true, 'People I follow']], !!p.chatsOnlyFollowing) : wait)
+    + row('Show which game I play', 'On your Medal profile, to your friends', p ? tick('status', p.status, 'Show which game I play') : wait)
+    + row('Show what I do on Medal', 'Such as which clips you watch and like', p ? tick('activity', p.activity !== 'NOBODY', 'Show what I do on Medal') : wait)
+    + row('Who can send friend requests', 'Medal lets everyone follow you and has no setting for it. You can decline requests, and block people for good.', '<button data-do="blocked">Blocked people</button>')
+    + row('Hidden clips', p?.hidden ? `You hid ${plural(p.hidden, 'clip')} in your feed` : 'Clips you hide in your feed can be brought back here', `<button data-do="unhide" ${p?.hidden ? '' : 'disabled'}>Show them again</button>`)
+    + row('What works with your account', 'Medal has no official way for other apps to do this, so something can stop working when Medal changes it. This tries everything once and only reads.', `<button data-do="medalcheck">Check</button>`)
+    + '<p class="small muted" style="margin:10px 0">These settings are kept by Medal and also apply in its own app. Your sign-in is kept in Windows Credential Manager. Messages and friends are never written to your disk.</p>';
+}
+async function setPriv(k, v) { const was = priv[k]; priv[k] = v; privPaint(); try { await medal('setPrivacy', {[k]: v}); } catch (e) { priv[k] = was; privPaint(); fail(e); } }
+async function medalCheck() {
+  let list = null; const chat = {off: 'Switched off', connecting: 'Still connecting', offline: 'No connection', refused: 'Medal said no', on: 'No answer'};
+  const v = await dialog({title: 'What works with your account', wide: true, ok: 'Copy the result', cancel: 'Close', html: '<div class="chk"><div class="bar wait"><i></i></div></div><p class="small" style="margin:12px 0 0">The result holds no names, clips or messages, only which kinds of answers Medal gave. You can send it with Feedback when something doesn\'t work.</p>', ready: f => {
+    const b = f.querySelector('[data-ok]'); b.disabled = true; medal('check').then(l => { list = l; b.disabled = false; f.querySelector('.chk').innerHTML = l.map(x => `<div class="ln">${icon(x.ok ? 'check' : 'x', x.ok ? 'yes' : 'no')}<span class="grow">${esc(x.name)}</span><span class="small muted">${x.ok ? 'Works' : chat[x.status] || (x.status ? `Medal answered ${esc(x.status)}` : 'No answer')}</span></div>`).join(''); }, e => f.querySelector('.chk').innerHTML = `<p>${esc(e.message)}.</p>`);
+  }});
+  if (v && list) { call('copyText', {text: `Rewind ${S.version}, Medal check\n` + list.map(x => `${x.ok ? 'ok ' : 'NO '} ${x.name} (${x.status}) ${x.fields}`).join('\n')}); say('Copied'); }
 }
 
 // ---------- archive ----------
@@ -142,6 +183,7 @@ function renderLook() {
     ${row('Menu side', '', lay('side', [['left', 'Left'], ['right', 'Right']], l.side))}${row('Spacing', '', lay('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']], l.density))}
     ${row('Corners', '', lay('corners', [['sharp', 'Sharp'], ['soft', 'Rounded']], l.corners))}${row('Clip size in the library', '', slider('cardSize', l.card, 180, 440, 10, ' px'))}
     ${row('Online friends beside your clips', 'When the window is wide enough, for example in full screen', `<label class="switch"><input type="checkbox" id="frPanel" ${l.friends ? 'checked' : ''} aria-label="Online friends beside your clips"><span></span></label>`)}
+    ${S.config.social ? row('Start page', 'What you see when Rewind opens', lay('start', [['library', 'My clips'], ['home', 'Home'], ['chats', 'Messages'], ['friends', 'Friends']], l.start)) : ''}
     ${row('Text size', '', lay('scale', [[90, 'Small'], [100, 'Normal'], [112, 'Large'], [125, 'Largest']], l.scale))}${row('Animations', '', `<label class="switch"><input type="checkbox" id="motion" ${l.motion ? 'checked' : ''} aria-label="Animations"><span></span></label>`)}
     ${row('Reset layout', 'Your themes stay', '<button data-do="layreset">Reset</button>')}`;
   themeWarn();
@@ -179,16 +221,17 @@ const DO = {
   tmname: async () => { const t = Theme.custom(Theme.ui.theme), n = await askText('Rename theme', 'Name', t.name); if (n) { t.name = n; pickTheme(t.id); } },
   tmdel: async () => { const t = Theme.custom(Theme.ui.theme); if (await ask(`Delete “${t.name}”?`, 'You go back to the built-in theme it started from.', 'Delete', true)) { Theme.ui.themes = Theme.ui.themes.filter(x => x !== t); pickTheme(t.base); } },
   layreset: () => { Theme.ui.layout = {}; saveUi(); renderLook(); placeFriends(); }, feedback, github: () => call('openUrl', {url: upd.page?.replace(/\/releases$/, '') || 'https://github.com/Aybarsatak/Aybarsataks-Rewind'}),
-  wipe: wipe,
+  wipe: wipe, medalcheck: medalCheck, privagain: () => renderPrivacy(true), blocked: () => signedIn() ? show('friends', {tab: 'blocked'}) : needMedal(),
+  unhide: async () => { await medal('unhideAll'); kept.clear(); say('Hidden clips are back in your feed'); renderPrivacy(true); },
 };
 const setBox = $('#settings');
 setBox.onclick = async e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.s) return goSection(d.s); if (d.u) return updateAction(d.u); if (d.theme) return pickTheme(d.theme);
   if (d.mon !== undefined) { const m = +d.mon, c = S.config; return m !== c.monitor && save(c.dual && m === c.monitor2 ? {monitor: m, monitor2: c.monitor} : {monitor: m}); }
-  if (d.v !== undefined) { const v = JSON.parse(d.v), g = b.parentElement.dataset; if (g.lay) { setLayout({[g.lay]: v}); return renderLook(); } if (v !== S.config[g.seg]) { if (g.seg === 'archive_months') archive = null; save({[g.seg]: v}); } return; }
+  if (d.v !== undefined) { const v = JSON.parse(d.v), g = b.parentElement.dataset; if (g.priv) return v !== priv[g.priv] && setPriv(g.priv, v); if (g.lay) { setLayout({[g.lay]: v}); return renderLook(); } if (v !== S.config[g.seg]) { if (g.seg === 'archive_months') archive = null; save({[g.seg]: v}); } return; }
   if (d.key) { listening = d.key; return renderSettings(); }
-  if ('clearkey' in d) return save({shot_hotkey: ''});
+  if ('clearkey' in d) return save({[d.clearkey || 'shot_hotkey']: ''}); if (d.v0) return go(d.v0); if (d.forget) { await call('forgetProgram', {exe: d.forget}).catch(fail); await refresh(); return renderSettings(); }
   if (d.do) { const dis = /^(medalin|medalcode|strin)$/.test(d.do); if (dis) b.disabled = true; try { await DO[d.do](b); } catch (x) { fail(x); if (dis) b.disabled = false; } }
 };
 setBox.addEventListener('input', e => {
@@ -196,7 +239,8 @@ setBox.addEventListener('input', e => {
   if (t.dataset.color) { Theme.custom(Theme.ui.theme).colors[t.dataset.color] = t.value; Theme.apply(); themeWarn(); }
 });
 setBox.addEventListener('change', e => {
-  const t = e.target, k = t.dataset.set;
+  const t = e.target, k = t.dataset.set; if (t.dataset.priv) return setPriv(t.dataset.priv, t.dataset.priv === 'activity' ? t.checked ? 'EVERYONE' : 'NOBODY' : t.checked);
+  if (t.dataset.lab) return save({lab: {...S.config.lab, [t.dataset.lab]: t.checked}});
   if (k) return save({[k]: t.type === 'checkbox' ? t.checked : 'num' in t.dataset ? +t.value : t.value});
   if (t.id === 'vol') save({sound_volume: +t.value}); if (t.id === 'cardSize') setLayout({card: +t.value}); if (t.id === 'motion') setLayout({motion: t.checked}); if (t.id === 'frPanel') { setLayout({friends: t.checked}); placeFriends(); }
   if (t.id === 'ignore') save({ignore_apps: t.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)}); if (t.id === 'fbTo') save({feedback_email: t.value.trim()}).then(() => { if (S.feedbackBad) say('That isn\'t a complete email address', 'bad'); });
@@ -231,6 +275,6 @@ window.rewind = {call, say, fail, menu, closeMenu, dialog, ask, askText, clock, 
   Theme.ui = S.config.ui && typeof S.config.ui === 'object' ? S.config.ui : {};
   const chrome = Theme.apply(); if (JSON.stringify(chrome) !== JSON.stringify(Theme.ui.chrome)) saveUi();
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (Theme.ui.theme === 'system') { saveUi(); if (view === 'settings') renderLook(); } });
-  pollStatus(); show('library'); await refresh();
+  const first = Theme.layout.start; pollStatus(); show(socialOn() && PAGES[first] ? first : 'library'); await refresh(); socialStart();
   setJobs(await call('jobs')); setUpdate(await call('update')); goTo(await call('startPage'));
 })();

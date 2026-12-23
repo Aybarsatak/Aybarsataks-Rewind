@@ -87,14 +87,16 @@ pub fn friendly_name(path: &str) -> String {
     fallback
 }
 
-fn parent_map() -> HashMap<u32, u32> {
-    let mut m = HashMap::new();
+/// Every running program: its id, who started it, and its file's name.
+fn processes() -> Vec<(u32, u32, String)> {
+    let mut l = Vec::new();
     unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return m };
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return l };
         let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         if Process32FirstW(snap, &mut e).is_ok() {
             loop {
-                m.insert(e.th32ProcessID, e.th32ParentProcessID);
+                let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                l.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
                 if Process32NextW(snap, &mut e).is_err() {
                     break;
                 }
@@ -102,7 +104,7 @@ fn parent_map() -> HashMap<u32, u32> {
         }
         let _ = CloseHandle(snap);
     }
-    m
+    l
 }
 
 fn is_descendant(pid: u32, ancestor: u32, parents: &HashMap<u32, u32>) -> bool {
@@ -149,7 +151,7 @@ pub fn audio_apps(own_pid: u32) -> Vec<AudioApp> {
             }
         }
     }
-    let parents = parent_map();
+    let parents: HashMap<u32, u32> = processes().into_iter().map(|(id, parent, _)| (id, parent)).collect();
     let mut out = Vec::new();
     for pid in pids {
         if is_descendant(pid, own_pid, &parents) {
@@ -187,23 +189,47 @@ unsafe fn is_fullscreen(hwnd: HWND) -> bool {
     r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
 
-/// The fullscreen app in front when a clip is saved (the game), for auto-tagging.
-pub fn foreground_app() -> Option<(String, String)> {
+/// The program in front.
+pub struct Front {
+    pub path: String,
+    /// Its file's name in lower case.
+    pub exe: String,
+    pub title: String,
+    /// It fills its whole monitor, like games do.
+    pub full: bool,
+}
+
+/// What's in front right now, unless it's Windows' own desktop or Rewind.
+pub fn front() -> Option<Front> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowTextW};
+    // Protected games don't say where they are, only what they're called.
+    let file = |pid: u32| exe_path(pid).or_else(|| processes().into_iter().find(|p| p.0 == pid).map(|p| p.2));
+    let name = |path: &str| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase());
     unsafe {
-        let hwnd: HWND = GetForegroundWindow();
-        if hwnd.0.is_null() || !is_fullscreen(hwnd) {
-            return None;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let hwnd = GetForegroundWindow();
+        let owner = |h: HWND| {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            pid
+        };
+        let mut pid = owner(hwnd);
         if pid == 0 || pid == std::process::id() {
             return None;
         }
-        let path = exe_path(pid)?;
-        let exe = std::path::Path::new(&path).file_name()?.to_string_lossy().to_lowercase();
+        let mut path = file(pid)?;
+        let mut exe = name(&path)?;
+        if exe == "applicationframehost.exe" {
+            // Store apps sit inside a window of Windows; what's inside it is the program.
+            let class = wide("Windows.UI.Core.CoreWindow");
+            pid = owner(FindWindowExW(Some(hwnd), None, PCWSTR(class.as_ptr()), PCWSTR::null()).ok()?);
+            path = file(pid)?;
+            exe = name(&path)?;
+        }
         if ["explorer.exe", "searchhost.exe", "shellexperiencehost.exe", "applicationframehost.exe"].contains(&exe.as_str()) {
             return None;
         }
-        Some((exe, friendly_name(&path)))
+        let mut title = [0u16; 256];
+        let n = GetWindowTextW(hwnd, &mut title).max(0) as usize;
+        Some(Front { path, exe, title: String::from_utf16_lossy(&title[..n]), full: is_fullscreen(hwnd) })
     }
 }

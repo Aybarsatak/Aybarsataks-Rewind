@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use tao::dpi::LogicalSize;
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
@@ -18,7 +18,7 @@ use wry::{WebContext, WebView, WebViewBuilder};
 use crate::config::{self, Config};
 use crate::share::{self, Request as ShareRequest, Source};
 use crate::upload::{self, SignIn};
-use crate::{archive, display, feedback, shot, sound, update, util, youtube, App, UserEvent};
+use crate::{archive, auto, chat, display, feedback, inbox, lab, shot, social, sound, update, util, youtube, App, UserEvent};
 
 /// The page's own files, built into the program.
 fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
@@ -28,7 +28,12 @@ fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
         "app.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
         "settings.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/settings.js")),
         "sound.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/sound.js")),
+        "games.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/games.js")),
+        "lab.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/lab.js")),
         "friends.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/friends.js")),
+        "social.css" => ("text/css; charset=utf-8", include_bytes!("../ui/social.css")),
+        "social.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/social.js")),
+        "chat.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/chat.js")),
         "theme.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
         "editor.html" => ("text/html; charset=utf-8", include_bytes!("../ui/editor.html")),
         "editor.css" => ("text/css; charset=utf-8", include_bytes!("../ui/editor.css")),
@@ -54,7 +59,10 @@ pub struct Ui {
 
 impl Ui {
     pub fn open(target: &EventLoopWindowTarget<UserEvent>, app: Arc<App>, proxy: EventLoopProxy<UserEvent>) -> Result<Self> {
-        let chrome = app.cfg.lock().unwrap().ui["chrome"].clone();
+        let (chrome, hidden) = {
+            let c = app.cfg.lock().unwrap();
+            (c.ui["chrome"].clone(), c.lab("hide_window"))
+        };
         let window = WindowBuilder::new()
             .with_title(crate::APP_NAME)
             .with_inner_size(LogicalSize::new(1320.0, 840.0))
@@ -88,11 +96,24 @@ impl Ui {
                 let (app, proxy) = (app.clone(), proxy.clone());
                 std::thread::spawn(move || handle(&app, &proxy, &msg));
             })
+            // This window only ever shows Rewind's own pages.
+            .with_navigation_handler(|url| ours(&url))
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
             .with_url("rewind://localhost/")
             .build(&window)?;
         let ui = Self { webview, window, _ctx: ctx };
         ui.paint_title_bar(&chrome);
+        if hidden {
+            ui.keep_out_of_pictures(true);
+        }
         Ok(ui)
+    }
+
+    /// One of the extras: leave this window out of clips, screenshots and shared screens.
+    pub fn keep_out_of_pictures(&self, on: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+        let _ = unsafe { SetWindowDisplayAffinity(windows::Win32::Foundation::HWND(self.window.hwnd() as _), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
     }
 
     /// Give the title bar the theme's colors and corners.
@@ -117,6 +138,17 @@ impl Ui {
 
 // ---------- local file server (rewind://localhost/...) ----------
 
+fn ours(url: &str) -> bool {
+    url == "about:blank" || ["rewind://localhost/", "http://rewind.localhost/", "https://rewind.localhost/"].iter().any(|p| url.starts_with(p))
+}
+
+/// What the pages may load. Names, comments and messages come from other people, so nothing
+/// but Rewind's own files can ever run as a script here.
+fn policy() -> String {
+    let test = if upload::medal_api().starts_with("http://127.0.0.1:") { " http://127.0.0.1:*" } else { "" };
+    format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:{test}; media-src 'self' https: blob:{test}; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'")
+}
+
 fn serve(app: &App, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().to_string();
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -140,6 +172,7 @@ fn serve(app: &App, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "shot" => Some(shot::dir(&app.cfg.lock().unwrap()).join(&name)),
         "cache" => Some(app.lib.cache.join(&name)),
         "asset" => Some(app.lib.assets.join(&name)),
+        "game" => Some(app.lib.games.join(&name)),
         _ => None,
     };
     match file {
@@ -153,7 +186,11 @@ fn respond(code: StatusCode, mime: &str, body: Vec<u8>, extra: Option<(u64, u64,
         .status(code)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "no-cache");
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if mime.starts_with("text/html") {
+        r = r.header(header::CONTENT_SECURITY_POLICY, policy()).header(header::REFERRER_POLICY, "no-referrer");
+    }
     if let Some((a, b, len)) = extra {
         r = r.header(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"));
     }
@@ -386,7 +423,7 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         }
         "saveNow" => {
             sound::play();
-            let _ = proxy.send_event(UserEvent::SaveClip(util::qpc_secs()));
+            let _ = proxy.send_event(UserEvent::SaveClip(util::qpc_secs(), None));
         }
         "openFolder" => {
             let dir = match str_arg(args, "which") {
@@ -404,6 +441,18 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         "renameCategory" => app.lib.rename_category(str_arg(args, "old"), str_arg(args, "new"))?,
         "deleteCategory" => app.lib.delete_category(str_arg(args, "category")),
         "setCategory" => app.lib.set_category(&names(args), str_arg(args, "category"), args["on"].as_bool().unwrap_or(true)),
+
+        // games
+        "setGame" => app.lib.set_game(&names(args), str_arg(args, "game"), args["always"] == true)?,
+        "addGame" => return Ok(json!(app.lib.add_game(str_arg(args, "game"))?)),
+        "renameGame" => app.lib.rename_game(str_arg(args, "old"), str_arg(args, "new"))?,
+        "removeGame" => app.lib.remove_game(str_arg(args, "game"), args["never"] == true),
+        "forgetProgram" => app.lib.forget_program(str_arg(args, "exe")),
+        "gameIcon" => {
+            let Some(p) = pick_files("Choose a picture", &[("Pictures", &crate::library::IMAGE_EXTS)], false).pop() else { return Ok(json!(false)) };
+            app.lib.set_game_icon(str_arg(args, "game"), &p)?;
+        }
+        "gameSeen" => return Ok(app.games.last(&app.lib).map(|(f, ago)| json!({ "game": f.game, "exe": f.exe(), "ago": ago })).unwrap_or_default()),
 
         // screenshots
         "screenshot" => {
@@ -446,33 +495,50 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
             if sources.is_empty() {
                 bail!("pick at least one clip");
             }
+            let send_to: Vec<String> = args["sendTo"].as_array().into_iter().flatten().filter_map(|u| u.as_str()).filter(|u| upload::plain_id(u.trim_start_matches("chat/"))).take(25).map(String::from).collect();
+            let p = &args["piece"];
+            let piece = p.is_object().then(|| lab::Piece { from: p["from"].as_f64().unwrap_or(0.0), secs: p["secs"].as_f64().unwrap_or(5.0), lines: p["lines"].as_u64().unwrap_or(360) as u32 });
             let mut ids = Vec::new();
             for s in sources {
                 let title = match str_arg(args, "title").trim() {
                     "" => share::default_title(app, &s)?,
                     t => t.chars().take(200).collect(),
                 };
-                let req = ShareRequest { source: s, target: target.clone(), title: title.clone(), description: str_arg(args, "description").into(), privacy: str_arg(args, "privacy").into() };
+                let req = ShareRequest { source: s, target: target.clone(), title: title.clone(), description: str_arg(args, "description").into(), privacy: str_arg(args, "privacy").into(), send_to: send_to.clone(), piece: piece.clone() };
                 ids.push(app.jobs.add(req, title));
             }
             return Ok(json!(ids));
         }
+        // extra clip settings
+        "moments" => return lab::moments(&app.lib, &app.loud, name),
+        "reel" => return Ok(json!(lab::reel(&app.lib, &app.loud, &names(args), &progress)?)),
+        "autoInfo" => return Ok(auto::info(app)),
         "jobs" => return Ok(app.jobs.list()),
         "cancelJob" => app.jobs.cancel(id()),
         "retryJob" => app.jobs.retry(id()),
         "dismissJob" => app.jobs.dismiss(args["id"].as_u64()),
-        "comments" => {
-            let id = on_medal(app, name).ok_or_else(|| anyhow!("this clip isn't on Medal yet"))?;
-            return upload::medal_comments(&id, args["after"].as_str(), &config().client_id);
+        // Everything about people; most of it is asked from Medal.
+        "social" => {
+            let what = str_arg(args, "do");
+            if what == "inbox" {
+                return Ok(inbox::state(app));
+            }
+            if what == "picture" {
+                let Some(p) = pick_files("Choose a picture", &[("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"])], false).pop() else { return Ok(json!(false)) };
+                social::picture(app, str_arg(args, "which"), &p)?;
+                return Ok(json!(true));
+            }
+            return if chat::knows(what) { app.chat.run(app, args) } else { social::run(app, args) };
         }
-        "friends" => return upload::medal_friends(&config().client_id),
+        // Which clip on Medal is this one of the library?
+        "medalId" => return Ok(json!(on_medal(app, name))),
         "tagFriend" => {
             let friend: crate::library::Friend = serde_json::from_value(args["friend"].clone())?;
             let on = args["on"].as_bool().unwrap_or(true);
             for n in names(args) {
                 // On Medal already: it has to know too. Otherwise the tag goes along with the upload.
                 if let Some(id) = on_medal(app, &n) {
-                    upload::medal_tag(&id, &friend.id, on, &config().client_id)?;
+                    social::tag(app, &id, &friend.id, on)?;
                 }
                 app.lib.set_tagged(&n, &friend, on)?;
             }
@@ -481,18 +547,30 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         "openUrl" => {
             let url = str_arg(args, "url");
             let ok = ["https://medal.tv/", "https://streamable.com/", "https://youtu.be/", "https://github.com/Aybarsatak/", "https://console.cloud.google.com/", "https://formsubmit.co/"];
-            if !ok.iter().any(|p| url.starts_with(p)) {
+            // Other addresses come from messages and comments; the page shows them in full and asks first.
+            let asked = args["asked"] == true && (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(|c: char| c.is_control() || c.is_whitespace() || c == '"');
+            if !asked && !ok.iter().any(|p| url.starts_with(p)) {
                 bail!("Rewind only opens links to its own page and to the sites it uploads to");
             }
             util::open_url(url);
         }
 
         // accounts
-        "medalSignIn" => return Ok(sign_in_reply(upload::medal_sign_in(str_arg(args, "login"), str_arg(args, "password"), &config().client_id)?)),
-        "medalCode" => {
-            return Ok(sign_in_reply(upload::medal_verify_code(str_arg(args, "challenge"), str_arg(args, "code"), args["recovery"].as_bool().unwrap_or(false), &config().client_id)?))
+        "medalSignIn" | "medalCode" => {
+            let r = if cmd == "medalSignIn" {
+                upload::medal_sign_in(str_arg(args, "login"), str_arg(args, "password"), &config().client_id)?
+            } else {
+                upload::medal_verify_code(str_arg(args, "challenge"), str_arg(args, "code"), args["recovery"].as_bool().unwrap_or(false), &config().client_id)?
+            };
+            if matches!(r, SignIn::Done { .. }) {
+                social::changed_account(app);
+            }
+            return Ok(sign_in_reply(r));
         }
-        "medalSignOut" => upload::medal_sign_out(),
+        "medalSignOut" => {
+            upload::medal_sign_out();
+            social::changed_account(app);
+        }
         "streamableSignIn" => upload::streamable_sign_in(str_arg(args, "email"), str_arg(args, "password"))?,
         "streamableSignOut" => upload::streamable_sign_out(),
         "youtubeClient" => youtube::set_client(str_arg(args, "clientId"), str_arg(args, "secret"))?,
