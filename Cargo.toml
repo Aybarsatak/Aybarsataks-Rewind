@@ -1,13 +1,15 @@
 [package]
 name = "rewind"
-version = "4.0.1"
+version = "4.1.0"
 description = "Aybarsatak's Rewind: lightweight instant-replay clipper for Windows"
 license = "MIT"
 edition = "2021"
 build = "build.rs"
 
 [features]
-# For working on the pages: `REWIND_UI=<folder>` loads them from disk. Never in releases.
+# For working on Rewind, never in releases. `REWIND_UI=<folder>` loads the pages from disk;
+# `REWIND_STAGE=<file.json>` ({"pid", "path", "title", "film"}) plays a game: its program counts
+# as the one in front, and the film, if there is one, is recorded in place of the screen.
 live-ui = []
 
 [dependencies]
@@ -62,10 +64,21 @@ features = [
   "Win32_Graphics_Dwm",
   "Win32_Devices_Display",
   "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
   "Win32_System_Pipes",
   "Win32_System_LibraryLoader",
   "Win32_System_Time",
   "Win32_UI_HiDpi",
+  "Win32_System_IO",
+  "Win32_Media_MediaFoundation",
+  "Media_Ocr",
+  "Graphics_Imaging",
+  "Storage_Streams",
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
 ]
 
 [profile.release]

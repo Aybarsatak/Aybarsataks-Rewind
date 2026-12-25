@@ -61,6 +61,7 @@ const ICONS = {
   layers: '<path d="M8 2l6 3-6 3-6-3zM2 8.2l6 3 6-3M2 11.2l6 3 6-3"/>', archive: '<path d="M2 3h12v3H2zM3 6v7h10V6M6.5 8.5h3"/>',
   gear: '<path d="M2 4h6M12 4h2M2 8h2M8 8h6M2 12h7M13 12h1"/><circle cx="10" cy="4" r="1.7"/><circle cx="6" cy="8" r="1.7"/><circle cx="11" cy="12" r="1.7"/>',
   friends: '<circle cx="6" cy="5.200" r="2.500"/><path d="M1.500 13.300c0-2.500 2-4 4.500-4s4.500 1.500 4.500 4M10.300 2.900a2.400 2.400 0 010 4.600M12.200 9.700c1.500.6 2.300 1.900 2.300 3.600"/>',
+  bolt: '<path d="M9 2L4 9h3.500L7 14l5-7H8.500z"/>',
   comment: '<path d="M2 3h12v8H8l-3 3v-3H2z"/>', star: '<path d="M8 2l1.8 3.9 4.2.5-3.1 2.9.8 4.2L8 11.4l-3.7 2.1.8-4.2L2 6.4l4.2-.5z"/>',
   search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L14 14"/>', grid: '<path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"/>', list: '<path d="M2 4h12M2 8h12M2 12h12"/>',
   upload: '<path d="M8 10.5V2.5M4.8 5.5L8 2.3l3.2 3.2M2.5 10v3.5h11V10"/>', download: '<path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11v2.5h11V11"/>',

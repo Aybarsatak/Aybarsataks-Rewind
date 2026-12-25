@@ -214,6 +214,13 @@ function renderRows() {
   hd += `<div class="hd main">${icon('clips')}Video</div>`;
   for (const r of so.length ? so : [[]]) { h += `<div class="ln" data-k="s">${r.map(s => blk('s' + (s.muted ? ' off' : ''), s, s.at, s.duration, esc(bare(s.name || 'Sound')))).join('')}${r.length ? '' : '<span class="tip">Sounds and music go here</span>'}</div>`; hd += `<div class="hd">${icon('music')}Sound</div>`; }
   $('#rows').innerHTML = h; $('#heads').innerHTML = hd; $('#inner').style.width = w + 'px'; $('#tAll').textContent = '/ ' + time(D); drawRuler();
+  $('#moms').innerHTML = moments().map(([t, x]) => `<i data-t="${t}" style="left:${px(t)}" title="${esc(x)}"></i>`).join('');
+}
+/** What happened in the clips on the timeline: when, and what it was. */
+function moments() {
+  const r = []; let a = 0;
+  for (const i of P.items) { for (const m of i.kind === 'clip' && app.clips.find(c => c.name === i.name)?.marks || []) if (m.at >= i.in && m.at <= i.out) r.push([a + (m.at - i.in) / (i.speed || 1), m.text || 'Marked']); a += len(i); }
+  return r;
 }
 const thumb = it => { const u = it.kind === 'asset' ? (isPic(it.asset) ? '/asset/' + enc(it.asset) : '/asset/' + enc(it.asset + '.jpg')) : '/thumb/' + enc(it.name); return `background-image:url('${u.replace(/'/g, '%27')}')`; };
 function drawRuler() {
@@ -228,7 +235,7 @@ box.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); setZoo
 const find = () => sel && [['i', P.items], ['o', P.overlays], ['s', P.sounds]].map(([k, l]) => { const i = l.findIndex(x => x.id === sel.id); return i >= 0 && {k, l, i, x: l[i]}; }).find(Boolean);
 function select(id) { sel = id ? {id} : null; for (const b of $$('.bk')) b.classList.toggle('sel', b.dataset.id === id); extras(true); renderInsp(); }
 const tAt = e => (e.clientX - $('#inner').getBoundingClientRect().left) / pps;
-function edges(skip) { const p = [0, T]; let a = 0; for (const i of P.items) { a += len(i); p.push(a); } for (const o of P.overlays) if (o.id !== skip) p.push(o.start, o.end); for (const s of P.sounds) if (s.id !== skip) p.push(s.at, s.at + s.duration); return p; }
+function edges(skip) { const p = [0, T, ...moments().map(m => m[0])]; let a = 0; for (const i of P.items) { a += len(i); p.push(a); } for (const o of P.overlays) if (o.id !== skip) p.push(o.start, o.end); for (const s of P.sounds) if (s.id !== skip) p.push(s.at, s.at + s.duration); return p; }
 /** Move `t` (or the other end, `t + l`) onto a nearby edge. */
 function snap(t, pts, l = 0) {
   let best = null; if (snapOn) for (const p of pts) for (const o of l ? [0, l] : [0]) { const d = Math.abs(p - t - o); if (d * pps < 8 && (!best || d < best.d)) best = {d, t: p - o, p}; }
@@ -239,7 +246,7 @@ function drag(e, move, done) { const mv = v => move(v), up = v => { removeEventL
 const natural = x => { const s = x.kind === 'clip' || x.in !== undefined ? src.get(key(x)) : P.media.find(m => m.asset === x.asset); return s?.still || !s?.duration ? 1e6 : s.duration; };
 box.addEventListener('pointerdown', e => {
   if (e.button) return; const b = e.target.closest('.bk');
-  if (!b) { if (e.target.id !== 'ruler' && sel) select(null); const was = playing; if (was) stop(); seek(tAt(e)); return drag(e, v => { seek(snap(tAt(v), edges().filter(p => p !== T))); follow(); }, () => was && play()); }
+  if (!b) { const to = e.target.dataset.t; if (e.target.id !== 'ruler' && !to && sel) select(null); const was = playing; if (was) stop(); seek(to ? +to : tAt(e)); return drag(e, v => { seek(snap(tAt(v), edges().filter(p => p !== T))); follow(); }, () => was && play()); }
   e.preventDefault(); if (playing) stop(); if (sel?.id !== b.dataset.id) select(b.dataset.id);
   const f = find(), x = f.x, was = {...x}, side = e.target.dataset.e, x0 = e.clientX, pts = edges(x.id); let on = false;
   const redraw = () => { renderRows(); extras(true); paint(); };

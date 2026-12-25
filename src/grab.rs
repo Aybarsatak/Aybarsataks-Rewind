@@ -9,7 +9,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,16 +22,48 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 
 use crate::display::{self, Display};
+use crate::trouble::Trouble;
 use crate::util;
 
 const SHADERS: &str = include_str!("grab.hlsl");
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Out {
-    /// Video: 8-bit BT.709.
-    Nv12,
+    /// Video: 8 bits, in these colors.
+    Nv12(Colors),
     /// Screenshots.
     Bgra,
+}
+
+/// How a video's colors are made from the screen's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Colors {
+    Bt709,
+    /// As NVIDIA's encoder does it when it gets the screen's own pixels.
+    Bt601,
+}
+
+/// What happens to a grabber while it works, for whoever started it.
+#[derive(Default)]
+pub struct News {
+    /// When Windows last took the screen away for a moment, and when it last blacked out a
+    /// protected video (in 100 ns on the PC's clock; 0 = never).
+    pub cut: AtomicU64,
+    pub hidden: AtomicU64,
+    /// There's nothing to record yet, because the PC is locked for example.
+    pub waiting: AtomicBool,
+}
+
+impl News {
+    pub fn note(at: &AtomicU64) {
+        at.store(util::qpc_hns(), Ordering::Relaxed);
+    }
+
+    /// How many seconds ago it was, if ever.
+    pub fn ago(at: &AtomicU64) -> Option<f64> {
+        let t = at.load(Ordering::Relaxed);
+        (t > 0).then(|| util::qpc_hns().saturating_sub(t) as f64 / 1e7)
+    }
 }
 
 #[repr(C)]
@@ -91,6 +123,7 @@ pub struct Grabber {
     retry_at: Option<Instant>,
     /// A real picture of the desktop has arrived.
     presented: bool,
+    pub news: Arc<News>,
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
@@ -143,6 +176,61 @@ fn is_lost(e: &windows::core::Error) -> bool {
     [DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_ACCESS_DENIED, DXGI_ERROR_INVALID_CALL, DXGI_ERROR_SESSION_DISCONNECTED].contains(&e.code())
 }
 
+fn open_card(adapter: Option<&IDXGIAdapter>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let (mut dev, mut ctx) = (None, None);
+    let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_WARP };
+    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED;
+    unsafe { D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)) }.context("couldn't open the graphics card")?;
+    Ok((dev.unwrap(), ctx.unwrap()))
+}
+
+fn card_of(d: &Display) -> Result<IDXGIAdapter> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    Ok(unsafe { factory.EnumAdapters1(d.adapter) }.context("graphics card not found")?.cast()?)
+}
+
+/// Ask Windows for the pictures of a monitor.
+fn duplicate(dev: &ID3D11Device, name: &str) -> Result<IDXGIOutputDuplication> {
+    unsafe {
+        let adapter = dev.cast::<IDXGIDevice>()?.GetAdapter()?;
+        let mut i = 0;
+        let output = loop {
+            let o = adapter.EnumOutputs(i).context("the monitor was unplugged")?;
+            let d = o.GetDesc()?;
+            if String::from_utf16_lossy(&d.DeviceName).trim_end_matches('\0') == name {
+                break o;
+            }
+            i += 1;
+        };
+        match output.cast::<IDXGIOutput5>().and_then(|o5| o5.DuplicateOutput1(dev, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])) {
+            Ok(d) => Ok(d),
+            Err(_) => output.cast::<IDXGIOutput1>()?.DuplicateOutput(dev).context("Windows refused to share the screen"),
+        }
+    }
+}
+
+/// Does Windows black out a protected video on this monitor right now? For when FFmpeg
+/// records it, which doesn't tell. Takes a tenth of a second at most.
+pub fn hides_something(d: &Display) -> bool {
+    let look = || -> Result<bool> {
+        let (dev, _ctx) = open_card(Some(&card_of(d)?))?;
+        let dup = duplicate(&dev, &d.device)?;
+        let until = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < until {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res = None;
+            if unsafe { dup.AcquireNextFrame(30, &mut info, &mut res) }.is_ok() {
+                let _ = unsafe { dup.ReleaseFrame() };
+                if info.ProtectedContentMaskedOut.as_bool() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    look().unwrap_or(false)
+}
+
 /// Where a frame is drawn, and the memory it's read back from.
 type Surfaces = (Target, Option<Target>, Option<Target>, Vec<Vec<ID3D11Texture2D>>);
 
@@ -152,7 +240,7 @@ fn surfaces(dev: &ID3D11Device, out: Out, w: u32, h: u32) -> Result<Surfaces> {
     let rgb = make_target(dev, w, h, rgb_format)?;
     let (y, uv) = match out {
         Out::Bgra => (None, None),
-        Out::Nv12 => (Some(make_target(dev, w, h, DXGI_FORMAT_R8_UNORM)?), Some(make_target(dev, w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM)?)),
+        Out::Nv12(_) => (Some(make_target(dev, w, h, DXGI_FORMAT_R8_UNORM)?), Some(make_target(dev, w / 2, h / 2, DXGI_FORMAT_R8G8_UNORM)?)),
     };
     let mut staging = Vec::new();
     for _ in 0..if out == Out::Bgra { 1 } else { 2 } {
@@ -208,31 +296,12 @@ impl Drop for Working {
 impl Grabber {
     /// Get ready to grab `d` as `w`x`h` frames.
     pub fn open(d: &Display, w: u32, h: u32, out: Out) -> Result<Self> {
-        unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-            let adapter = factory.EnumAdapters1(d.adapter).context("graphics card not found")?;
-            let adapter: IDXGIAdapter = adapter.cast()?;
-            Self::with_adapter(Some(&adapter), d.clone(), w, h, out)
-        }
+        Self::with_adapter(Some(&card_of(d)?), d.clone(), w, h, out)
     }
 
     fn with_adapter(adapter: Option<&IDXGIAdapter>, disp: Display, w: u32, h: u32, out: Out) -> Result<Self> {
         unsafe {
-            let (mut dev, mut ctx) = (None, None);
-            let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_WARP };
-            D3D11CreateDevice(
-                adapter,
-                kind,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED,
-                Some(&[D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
-                Some(&mut ctx),
-            )
-            .context("couldn't open the graphics card")?;
-            let (dev, ctx): (ID3D11Device, ID3D11DeviceContext) = (dev.unwrap(), ctx.unwrap());
+            let (dev, ctx) = open_card(adapter)?;
             // Our few tiny draws should not wait behind a game's whole frame.
             if let Ok(x) = dev.cast::<IDXGIDevice>() {
                 let _ = x.SetGPUThreadPriority(7);
@@ -308,6 +377,7 @@ impl Grabber {
                 next_slot: 0,
                 retry_at: None,
                 presented: false,
+                news: Default::default(),
             })
         }
     }
@@ -316,24 +386,9 @@ impl Grabber {
     fn connect(&mut self) -> Result<()> {
         self.dup = None;
         let now = display::list().into_iter().find(|d| d.device == self.device_name).ok_or_else(|| anyhow!("the monitor was unplugged"))?;
-        unsafe {
-            let adapter = self.dev.cast::<IDXGIDevice>()?.GetAdapter()?;
-            let mut i = 0;
-            let output = loop {
-                let o = adapter.EnumOutputs(i).context("the monitor was unplugged")?;
-                let d = o.GetDesc()?;
-                if String::from_utf16_lossy(&d.DeviceName).trim_end_matches('\0') == self.device_name {
-                    break o;
-                }
-                i += 1;
-            };
-            let dup = match output.cast::<IDXGIOutput5>().and_then(|o5| o5.DuplicateOutput1(&self.dev, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])) {
-                Ok(d) => d,
-                Err(_) => output.cast::<IDXGIOutput1>()?.DuplicateOutput(&self.dev).context("Windows refused to share the screen")?,
-            };
-            self.rotation = dup.GetDesc().Rotation;
-            self.dup = Some(dup);
-        }
+        let dup = duplicate(&self.dev, &self.device_name)?;
+        self.rotation = unsafe { dup.GetDesc() }.Rotation;
+        self.dup = Some(dup);
         self.disp = now;
         Ok(())
     }
@@ -360,9 +415,13 @@ impl Grabber {
                 Err(e) if is_lost(&e) => {
                     self.dup = None;
                     self.retry_at = None;
+                    News::note(&self.news.cut);
                     return Ok(false);
                 }
                 Err(e) => return Err(e.into()),
+            }
+            if info.ProtectedContentMaskedOut.as_bool() {
+                News::note(&self.news.hidden);
             }
             let mut changed = false;
             let r = (|| -> Result<()> {
@@ -493,7 +552,7 @@ impl Grabber {
         let p = Params {
             uvm,
             uvo: [uvo[0], uvo[1], 0.0, 0.0],
-            taps: [(1.0 / f - 0.01).ceil().clamp(1.0, 4.0), 1.0 / vw, 1.0 / vh, 0.0],
+            taps: [(1.0 / f - 0.01).ceil().clamp(1.0, 4.0), 1.0 / vw, 1.0 / vh, if self.out == Out::Nv12(Colors::Bt601) { 1.0 } else { 0.0 }],
         };
         unsafe {
             self.ctx.UpdateSubresource(&self.params, 0, None, &p as *const _ as _, 0, 0);
@@ -533,7 +592,7 @@ impl Grabber {
     pub fn frame_bytes(&self) -> usize {
         let n = self.rgb.w as usize * self.rgb.h as usize;
         match self.out {
-            Out::Nv12 => n * 3 / 2,
+            Out::Nv12(_) => n * 3 / 2,
             Out::Bgra => n * 4,
         }
     }
@@ -543,7 +602,7 @@ impl Grabber {
         let Some(slot) = self.pending.pop_front() else { return Ok(()) };
         let (w, h) = (self.rgb.w as usize, self.rgb.h as usize);
         let unit = match self.out {
-            Out::Nv12 => 1,
+            Out::Nv12(_) => 1,
             Out::Bgra => 4,
         };
         let mut at = 0;
@@ -563,26 +622,46 @@ impl Grabber {
         Ok(())
     }
 
-    /// Write frames to `pipe` at exactly `fps` per second until `stop`, repeating the
-    /// last image while nothing moves. `started` gets the clock time of the first frame.
-    /// The first frame falls on a whole second of the PC's clock, so two monitors'
-    /// recordings have their frames (and one-second segments) at the same moments.
-    pub fn pump(&mut self, fps: u32, pipe: &mut std::fs::File, stop: &AtomicBool, started: &mut dyn FnMut(f64)) -> Result<()> {
-        let first = Instant::now();
+    /// Wait for the first picture. While the PC is locked that takes as long as it takes.
+    /// Returns whether there is one (not if `stop` came first).
+    fn first_picture(&mut self, stop: &AtomicBool) -> Result<bool> {
+        let mut since = Instant::now();
         // The very first image can be black, see `snapshot`.
-        while !self.presented && !(self.desk.is_some() && first.elapsed() > Duration::from_millis(1200)) {
-            self.poll(100)?;
+        while !self.presented && !(self.desk.is_some() && since.elapsed() > Duration::from_millis(1200)) {
             if stop.load(Ordering::Relaxed) {
-                return Ok(());
+                return Ok(false);
             }
-            if self.desk.is_none() && first.elapsed() > Duration::from_secs(8) {
+            match self.poll(100) {
+                Ok(_) if self.dup.is_some() => self.news.waiting.store(false, Ordering::Relaxed),
+                Ok(_) => {}
+                Err(e) if self.dup.is_none() && matches!(Trouble::of(&format!("{e:#}")), Trouble::Locked | Trouble::CutOff) => {
+                    self.news.waiting.store(true, Ordering::Relaxed);
+                    since = Instant::now();
+                }
+                Err(e) => return Err(e),
+            }
+            if self.desk.is_none() && since.elapsed() > Duration::from_secs(8) {
                 bail!("no picture from the monitor");
             }
+        }
+        Ok(true)
+    }
+
+    /// Write frames to `pipe` at exactly `fps` per second until `stop`, repeating the
+    /// last image while nothing moves. `started` gets the clock time of the first frame.
+    /// `in_step`: the first frame falls on a whole second of the PC's clock, so two monitors'
+    /// recordings have their frames (and one-second segments) at the same moments.
+    pub fn pump(&mut self, fps: u32, in_step: bool, pipe: &mut std::fs::File, stop: &AtomicBool, started: &mut dyn FnMut(f64)) -> Result<()> {
+        let there = self.first_picture(stop);
+        self.news.waiting.store(false, Ordering::Relaxed);
+        if !there? {
+            return Ok(());
         }
         let timer = Timer::new();
         let period = 1.0 / fps as f64;
         let mut frame = vec![0u8; self.frame_bytes()];
-        let t0 = (util::qpc_secs() + 3.0 * period).ceil();
+        let t0 = util::qpc_secs() + 3.0 * period;
+        let t0 = if in_step { t0.ceil() } else { t0 };
         timer.sleep_until(t0 - 2.0 * period);
         self.poll(0)?;
         self.draw(true);
@@ -591,14 +670,23 @@ impl Grabber {
         started(t0 - period);
         let mut n = 0u64;
         let working = Working::new(&self.device_name);
+        let mut gone: Option<Instant> = None;
         while !stop.load(Ordering::Relaxed) {
             timer.sleep_until(t0 + n as f64 * period);
             let had = !self.pending.is_empty();
             let changed = match self.poll(0) {
-                Ok(c) => c,
+                Ok(c) => {
+                    if self.dup.is_some() {
+                        gone = None;
+                    }
+                    c
+                }
+                // Can't reconnect yet (lock screen, sleeping monitor): keep the last image going.
+                // A monitor that stays away was unplugged; perhaps there's another one.
                 Err(e) if self.dup.is_none() => {
-                    // Can't reconnect yet (lock screen, sleeping monitor): keep the last image going.
-                    eprintln!("screen grab: {e}");
+                    if Trouble::of(&format!("{e:#}")) == Trouble::Unplugged && gone.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(10) {
+                        return Err(e);
+                    }
                     false
                 }
                 Err(e) => return Err(e),
@@ -613,12 +701,13 @@ impl Grabber {
             if let Some(tx) = asked {
                 let _ = tx.send(self.still());
             }
+            let writing = Instant::now();
             pipe.write_all(&frame).context("the encoder stopped")?;
             n += 1;
             // Fell behind (a stall): repeat the image so time stays exact.
             let due = ((util::qpc_secs() - t0) / period) as u64;
             if due > n + fps as u64 * 3 {
-                bail!("the encoder can't keep up");
+                bail!(if writing.elapsed() > Duration::from_secs(1) { "the encoder can't keep up" } else { "the PC was asleep or too busy" });
             }
             while n + 1 < due {
                 pipe.write_all(&frame).context("the encoder stopped")?;
@@ -732,14 +821,16 @@ mod tests {
 
     #[test]
     fn nv12_levels() {
-        // BT.709 video range, worked out from its definition.
-        for c in [[0u8, 0, 0], [128, 128, 128], [255, 255, 255], [200, 40, 90], [20, 180, 60]] {
-            let [r, g, b] = c.map(|v| v as f32 / 255.0);
-            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let want = [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748];
-            let o = through(c, Out::Nv12);
-            let got = [o[64 * 32 + 32], o[64 * 64 + 100], o[64 * 64 + 101]];
-            assert!(got.iter().zip(want).all(|(g, w)| (*g as f32 - w).abs() <= 1.0), "{c:?}: {got:?}, wanted {want:?}");
+        // Video range, worked out from the definitions.
+        for (colors, kr, kb) in [(Colors::Bt709, 0.2126, 0.0722), (Colors::Bt601, 0.299, 0.114)] {
+            for c in [[0u8, 0, 0], [128, 128, 128], [255, 255, 255], [200, 40, 90], [20, 180, 60]] {
+                let [r, g, b] = c.map(|v| v as f32 / 255.0);
+                let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+                let want = [16.0 + 219.0 * y, 128.0 + 112.0 * (b - y) / (1.0 - kb), 128.0 + 112.0 * (r - y) / (1.0 - kr)];
+                let o = through(c, Out::Nv12(colors));
+                let got = [o[64 * 32 + 32], o[64 * 64 + 100], o[64 * 64 + 101]];
+                assert!(got.iter().zip(want).all(|(g, w)| (*g as f32 - w).abs() <= 1.0), "{colors:?} {c:?}: {got:?}, wanted {want:?}");
+            }
         }
     }
 }

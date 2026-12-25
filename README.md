@@ -2,12 +2,17 @@
 
 A small instant-replay clipper for Windows. It records your screen in the background and saves the
 last few minutes when you press a key, like Medal or ShadowPlay, but light: about 10 MB of RAM for
-Rewind itself in the tray, plus about 60 MB for FFmpeg, which records on your graphics card. Sign in
-to your Medal account, and your friends, their clips and your messages are in the same window.
+Rewind itself in the tray, plus about 60 MB for FFmpeg, which records on your graphics card. If you
+want, it also saves highlights by itself, like a triple kill or a win. Sign in to your Medal account,
+and your friends, their clips and your messages are in the same window.
 
 **[Download the latest version](https://github.com/Aybarsatak/Aybarsataks-Rewind/releases/latest)**
 
 ![The clip library](assets/screenshots/library.png)
+
+![Highlights that saved themselves](assets/screenshots/highlights.png)
+
+![The games Rewind can clip by itself](assets/screenshots/supported-games.png)
 
 ![The latest clips of your friends](assets/screenshots/home.png)
 
@@ -19,7 +24,7 @@ to your Medal account, and your friends, their clips and your messages are in th
 
 ## Install
 
-1. Download `Aybarsataks-Rewind-Setup-4.0.1.exe` from the Releases page and run it. Windows may say
+1. Download `Aybarsataks-Rewind-Setup-4.1.0.exe` from the Releases page and run it. Windows may say
    "Windows protected your PC" because the app has no paid certificate: click **More info**, then
    **Run anyway**. No admin rights needed.
 2. It adds Rewind to the Start menu and the desktop and starts it with Windows (you can untick the
@@ -42,6 +47,16 @@ can turn the check off.
 - Separate sound tracks: everything, your microphone, and one for each app.
 - The clip sound plays the moment you press the key, and a small pop-up says what was saved:
   "Rewind clipped your last 5 minutes". It never ends up in your clips, and you can turn it off.
+- When something interrupts the recording, like a game that switches to exclusive full screen or a
+  protected video, Rewind goes on by itself, and one clip still covers both sides of the gap.
+
+**Highlights that save themselves** (off until you switch them on)
+- A clip when something happens in your game. [Which games, and what they tell](#which-games-save-highlights)
+- Moments close to each other go into one clip, and nothing is saved twice. Your hotkey works as always.
+- For every game: which moments count, how many seconds before and after, your own words. For all of
+  them: a pause between clips, pop-ups, and how much space they may take (10 GB unless you change it).
+- Look through the new ones one after the other and keep or delete them, filter them by what
+  happened, jump to each moment, or make a highlight reel. They stay on your PC until you share them.
 
 **Library**
 - New clips are filed under the game you were playing: many are known by name, and so is whatever
@@ -82,13 +97,35 @@ can turn the check off.
 **Extra clip settings** (in Settings, each with its own switch)
 - Find the loud moments of a clip, and turn the best seconds of several clips into a highlight reel.
 - Copy a clip for Discord at a size it accepts, or make a GIF.
-- Save a clip by itself after several kills in Counter-Strike 2, or mark a moment with a key.
+- Mark a moment with a key, and find it again in the next clip.
 - What you recorded a year ago today, names in pop-ups hidden for streamers, a note when a friend
   starts playing, suggestions for who to tag, and a few more.
 
 **Look**
 - Dark, light, midnight, or your own colors, saved as themes. Menu side, spacing, corners, clip
   size and text size are up to you.
+
+## Which games save highlights
+
+Rewind only uses what a game offers to other programs or writes into its own files, and otherwise the
+picture it records anyway. It never reads a game's memory, puts nothing into it and doesn't get
+between a game and its anti-cheat. **Supported games** in the menu shows the state of each game, what
+it recognizes and what it can't.
+
+| Game | What saves a clip | How Rewind knows |
+|---|---|---|
+| osu! | high rank, full combo, SS, any passed map | the replay the game saves |
+| Fortnite | eliminations, several in a row, knockdowns, Victory Royale | the replay the game saves, so the clips come after the match |
+| Minecraft (Java, English) | advancements, challenges, player kills, deaths | the game's log file |
+| Counter-Strike 2 | kills, headshots, multi-kills, aces, bombs your team defused, rounds, MVP, wins | Valve's Game State Integration |
+| Dota 2 | kills, multi-kills, rampage, Aegis, wins | Valve's Game State Integration |
+| Rocket League | goals, assists, saves, epic saves, overtime goals, hat tricks, wins | Psyonix's Stats API |
+| League of Legends (off by default) | kills, multi-kills, pentakill, first blood, stolen baron or dragon, wins | Riot's Live Client Data |
+| Valorant, Apex Legends, Call of Duty / Warzone, Overwatch 2, Rainbow Six Siege, Marvel Rivals, PUBG, GTA V, Deadlock, Roblox and any other game (off by default) | what the game writes in big words: ace, clutch, squad wipe, victory... | reading words in the picture, about once a second. Experimental |
+| Teamfight Tactics | nothing, only your hotkey | it tells nobody |
+
+osu!, Fortnite and Minecraft were checked with real matches or files. The others were tested with
+simulated ones, so they're marked as experimental until your game has really told Rewind something.
 
 ## Needs
 
@@ -97,8 +134,8 @@ can turn the check off.
 - Any graphics card. NVIDIA (NVENC), AMD (AMF) and Intel (Quick Sync) record on the GPU; without one
   of those, the processor does it, which works but is much heavier.
 
-Tested on an NVIDIA RTX 3060. Comments on clips are confirmed with a real Medal account; the rest of
-the friends part was tested against a stand-in for Medal. Settings → Friends and privacy → "What works
+Tested on an NVIDIA RTX 3060. Comments and messages are confirmed with a real Medal account; the rest
+of the friends part was tested against a stand-in for Medal. Settings → Friends and privacy → "What works
 with your account" tries everything once and only reads. Not confirmed in real use yet: AMD and Intel
 cards, and YouTube with a real Google account. Please
 [open an issue](https://github.com/Aybarsatak/Aybarsataks-Rewind/issues) if something looks wrong.
@@ -110,8 +147,16 @@ cards, and YouTube with a real Google account. Please
   and it's at your own risk.
 - A friend request on Medal means that you follow somebody. You're friends once they follow you back.
 - Medal has no clips that only friends can see. Choose "Only with the link" and send them the clip.
-- The Counter-Strike 2 switch uses Valve's official Game State Integration. It puts one small file
-  into the game's settings folder and takes it out again when you switch it off.
+- Highlights: for Counter-Strike 2 and Dota 2, Rewind puts one small file into the game's settings
+  folder, and for Rocket League it switches on the Stats API in the game's settings. Both are undone when
+  you switch the game off in Rewind. Dota 2 also needs `-gamestateintegration` in its launch options.
+- Reading words takes about 30 MB of RAM and well under 1 % of a processor, and only while such a game
+  is running and switched on.
+- **Protected videos** (Netflix and others) stay black in clips. Windows does that in every recorder, and
+  Rewind doesn't work around it. Everything else on the screen is recorded, and so is the sound.
+- **Spotify's "Exclusive Mode"** (some other players have it too) takes a sound device for one program
+  alone. Then other programs can't play there, and nobody can record what does. Rewind tells you when
+  that's the case. To hear it in clips, turn it off: in Spotify under Settings → Playback.
 - **YouTube** needs a free Google "client ID" of your own, because Google gives each one a daily
   upload limit. Settings → Sharing and accounts explains the steps. Until Google has reviewed a
   client ID, YouTube may keep its uploads private.
@@ -144,6 +189,13 @@ Rust (stable, MSVC), and an FFmpeg build with ddagrab, zscale, NVENC/AMF/QSV, li
 cargo build --release
 cargo test --release
 ```
+
+`packaging\build.ps1` makes the setup and the ZIP file as well (it needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+and fetches the right FFmpeg). GitHub does the same for every version tag, see
+[`release.yml`](.github/workflows/release.yml). How the files get signed is in [docs/SIGNING.md](docs/SIGNING.md).
+
+New games for highlights go into [`assets/games.json`](assets/games.json): what the game is called, what
+can happen in it, and which words it writes on the screen for that.
 
 ## License
 

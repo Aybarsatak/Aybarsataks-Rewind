@@ -1,0 +1,183 @@
+{
+  "about": "The games Rewind can clip by itself. This file is built into Rewind, so a new version can bring new games or better words. events: what can be recognized, '+' = switched on unless the user says otherwise, 'id:Name' = what this game calls it. source: the part of src/auto that listens ('screen' = words on the screen). level: full, partial, experimental or manual. proven: checked against real matches; anything else counts as experimental until the game said something real on this PC. words: phrases on the screen for an event, as a whole line; with * at the end the line only has to begin with it.",
+
+  "kinds": {
+    "kill":      { "name": "Kill", "weight": 1 },
+    "headshot":  { "name": "Headshot", "weight": 2 },
+    "knock":     { "name": "Knockdown", "weight": 1 },
+    "assist":    { "name": "Assist", "weight": 2 },
+    "double":    { "name": "Double kill", "weight": 3 },
+    "triple":    { "name": "Triple kill", "weight": 5 },
+    "quad":      { "name": "Quad kill", "weight": 7 },
+    "ace":       { "name": "Ace", "weight": 9 },
+    "clutch":    { "name": "Clutch", "weight": 8 },
+    "wipe":      { "name": "Squad wipe", "weight": 7 },
+    "first":     { "name": "First Blood", "weight": 4 },
+    "baron":     { "name": "Baron steal", "weight": 8 },
+    "dragon":    { "name": "Dragon steal", "weight": 7 },
+    "aegis":     { "name": "Aegis snatched", "weight": 8 },
+    "defuse":    { "name": "Bomb defused", "weight": 5 },
+    "flawless":  { "name": "Flawless round", "weight": 4 },
+    "round":     { "name": "Round won", "weight": 2 },
+    "mvp":       { "name": "Round MVP", "weight": 3 },
+    "match":     { "name": "Match won", "weight": 6 },
+    "goal":      { "name": "Goal", "weight": 5 },
+    "save":      { "name": "Save", "weight": 3 },
+    "epicsave":  { "name": "Epic save", "weight": 6 },
+    "overtime":  { "name": "Overtime goal", "weight": 8 },
+    "hattrick":  { "name": "Hat trick", "weight": 7 },
+    "pass":      { "name": "Map passed", "weight": 3 },
+    "rank":      { "name": "A or S rank", "weight": 4 },
+    "fullcombo": { "name": "Full combo", "weight": 7 },
+    "perfect":   { "name": "SS", "weight": 9 },
+    "advance":   { "name": "Advancement", "weight": 3 },
+    "challenge": { "name": "Challenge completed", "weight": 6 },
+    "death":     { "name": "Death", "weight": 1 },
+    "passed":    { "name": "Mission passed", "weight": 5 },
+    "wasted":    { "name": "Wasted", "weight": 2 },
+    "word":      { "name": "Your own words", "weight": 4 },
+    "loud":      { "name": "You got loud", "weight": 2 }
+  },
+
+  "words": {
+    "double":   ["DOUBLE KILL", "DOUBLE KO", "DOUBLE ELIM", "DOUBLE ELIMINATION"],
+    "triple":   ["TRIPLE KILL", "TRIPLE KO", "TRIPLE ELIM", "TRIPLE ELIMINATION"],
+    "quad":     ["QUAD KILL", "QUADRA KILL", "QUADRUPLE KILL", "QUAD KO", "QUADRA KO", "QUAD ELIM"],
+    "ace":      ["ACE", "PENTAKILL", "PENTA KILL", "PENTA KO", "HEXA KILL", "HEXA KO"],
+    "clutch":   ["CLUTCH"],
+    "wipe":     ["SQUAD WIPE", "SQUAD WIPED", "TEAM WIPE", "TEAM WIPED", "ENEMY TEAM WIPED"],
+    "flawless": ["FLAWLESS"],
+    "headshot": ["HEADSHOT"],
+    "round":    ["ROUND WON"],
+    "match":    ["VICTORY", "VICTORY ROYALE", "MATCH WON", "YOU WIN", "YOU WON", "WINNER", "ZAFER", "KAZANDIN", "KAZANDINIZ", "SIEG", "GEWONNEN", "VICTORIA", "VICTOIRE", "VITTORIA", "VITORIA"],
+    "passed":   ["MISSION PASSED", "HEIST PASSED"],
+    "wasted":   ["WASTED"]
+  },
+
+  "games": [
+    {
+      "id": "cs2", "name": "Counter-Strike 2", "source": "cs2", "level": "partial", "on": true,
+      "events": ["kill", "headshot", "double", "+triple", "+quad", "+ace", "+defuse:Your team defused the bomb", "round", "mvp", "+match"],
+      "how": "The game reports it itself, through Valve's official Game State Integration. All your kills of a round go into one clip, which is saved when the round is over for you.",
+      "setup": "Rewind puts one small file (gamestate_integration_rewind.cfg) into the game's settings folder, and takes it out again when you switch this off. The game reads it when it starts.",
+      "limits": ["Clutches aren't reported: the game doesn't say how many players are left.", "Of a defused bomb it only says that your team did it.", "Warm-up, deathmatch and matches you only watch don't count."]
+    },
+    {
+      "id": "fortnite", "name": "Fortnite", "source": "fortnite", "level": "partial", "proven": true, "on": true,
+      "events": ["kill:Elimination", "knock", "+double:2 in a row", "+triple:3 in a row", "+quad:4 or more in a row", "+match:Victory Royale"],
+      "how": "From the replay files the game saves for you. They say exactly when you eliminated somebody.",
+      "setup": "Record Replays has to be on in Fortnite's settings (Game, Replays). It usually is.",
+      "limits": ["The game only finishes that file after the match, so the clips come after it. Until then Rewind keeps the recording of the whole match on your disk.", "Squad wipes aren't in it."]
+    },
+    {
+      "id": "lol", "name": "League of Legends", "source": "league", "level": "partial", "on": false,
+      "events": ["kill", "double", "+triple", "+quad:Quadra kill", "+ace:Pentakill", "+first", "+baron", "+dragon", "+match"],
+      "how": "The game reports it itself, through Riot's official Live Client Data.",
+      "limits": ["Matches you only watch don't count."],
+      "legal": "Rewind is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc."
+    },
+    {
+      "id": "valorant", "name": "Valorant", "source": "screen", "level": "experimental", "on": false,
+      "events": ["+ace", "+clutch", "flawless", "round", "+match"],
+      "words": { "round": ["WON"], "flawless": ["THRIFTY"] },
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["Riot offers no way to learn what happens in a match, so single kills, double kills and headshots can't be recognized.", "The words may also be about a team mate.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "rocket", "name": "Rocket League", "source": "rocket", "level": "partial", "on": true,
+      "events": ["+goal", "assist", "save", "+epicsave", "+overtime", "+hattrick", "+match"],
+      "how": "The game reports it itself, through Psyonix's official Stats API.",
+      "setup": "The Stats API is off by default. Rewind switches it on in the game's own settings file for it (TAStatsAPI.ini), and puts everything back when you switch this off. The game reads it when it starts.",
+      "limits": ["Matches you only watch don't count."]
+    },
+    {
+      "id": "apex", "name": "Apex Legends", "source": "screen", "level": "experimental", "on": false,
+      "events": ["kill:Elimination", "knock", "+wipe", "+match:Champion"],
+      "words": { "kill": ["ELIMINATED*"], "knock": ["KNOCKED DOWN*"], "match": ["YOU ARE THE CHAMPION", "APEX CHAMPIONS"] },
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game's own interface is made for tournaments in private matches, so Rewind doesn't use it.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "cod", "name": "Call of Duty", "title": "Call of Duty / Warzone", "source": "screen", "level": "experimental", "on": false,
+      "events": ["double", "+triple", "+quad:Fury kill", "+ace:5 kills or more", "+wipe", "+match"],
+      "words": { "quad": ["FURY KILL"], "ace": ["FRENZY KILL", "MEGA KILL", "ULTRA KILL", "KILL CHAIN"], "match": ["WARZONE VICTORY"] },
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game offers nothing to other programs.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "overwatch", "name": "Overwatch 2", "source": "screen", "level": "experimental", "on": false,
+      "events": ["kill:Elimination", "+wipe:Team kill", "+match"],
+      "words": { "kill": ["ELIMINATED*"], "wipe": ["TEAM KILL"] },
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game offers nothing to other programs.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "siege", "name": "Tom Clancy's Rainbow Six Siege", "title": "Rainbow Six Siege", "source": "screen", "level": "experimental", "on": false,
+      "events": ["+ace", "+clutch", "round", "+match"],
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game offers nothing to other programs.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "rivals", "name": "Marvel Rivals", "source": "screen", "level": "experimental", "on": false,
+      "events": ["double:Double KO", "+triple:Triple KO", "+quad:Quad KO", "+ace:Penta KO or more", "+match"],
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game offers nothing to other programs.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "pubg", "name": "PUBG: BATTLEGROUNDS", "source": "screen", "level": "experimental", "on": false,
+      "events": ["kill", "knock", "+match:Chicken dinner"],
+      "words": { "kill": ["YOU KILLED*"], "knock": ["YOU KNOCKED OUT*"], "match": ["WINNER WINNER CHICKEN DINNER"] },
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["PUBG's official data comes long after the match and needs a key of your own, so Rewind doesn't use it.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "minecraft", "name": "Minecraft", "source": "minecraft", "level": "partial", "on": true,
+      "events": ["+advance", "+challenge", "kill:You killed a player", "death"],
+      "how": "From the game's own log file (latest.log).",
+      "limits": ["Only the Java edition writes such a log.", "The game has to be in English.", "Servers with their own messages aren't understood."]
+    },
+    {
+      "id": "gta", "name": "Grand Theft Auto V", "source": "screen", "level": "experimental", "on": false,
+      "events": ["+passed", "wasted"],
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game offers nothing to other programs.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "dota", "name": "Dota 2", "source": "dota", "level": "partial", "on": true,
+      "events": ["kill", "double", "+triple", "+quad:Ultra kill", "+ace:Rampage", "+aegis", "+match"],
+      "how": "The game reports it itself, through Valve's official Game State Integration.",
+      "setup": "Rewind puts one small file (gamestate_integration_rewind.cfg) into the game's settings folder, and takes it out again when you switch this off. You also have to add -gamestateintegration to the launch options: in Steam, right-click Dota 2, then Properties.",
+      "limits": ["Matches you only watch don't count."]
+    },
+    {
+      "id": "deadlock", "name": "Deadlock", "source": "screen", "level": "experimental", "on": false,
+      "events": ["double", "+triple", "+quad", "+ace:Penta kill", "+match"],
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["The game doesn't offer its data to other programs yet.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "tft", "name": "Teamfight Tactics", "source": "", "level": "manual", "on": false,
+      "events": [],
+      "how": "",
+      "limits": ["It runs inside League of Legends, but doesn't report what happens on the board."]
+    },
+    {
+      "id": "osu", "name": "osu!", "source": "osu", "level": "full", "proven": true, "on": true,
+      "events": ["pass", "+rank", "+fullcombo", "+perfect"],
+      "how": "From the replay file the game saves at the end of every map.",
+      "limits": ["The clip shows the end of the map and the result. For more of the map, choose more seconds before it.", "Maps that you fail or give up don't count."]
+    },
+    {
+      "id": "roblox", "name": "Roblox", "source": "screen", "level": "experimental", "on": false,
+      "events": ["double", "+triple", "+quad", "+ace:Penta kill", "+match"],
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["Every Roblox game writes something else on the screen. Add the words that count in yours.", "Reading words can miss something, or see a word that means nothing."]
+    },
+    {
+      "id": "any", "name": "", "title": "Every other game", "source": "screen", "level": "experimental", "on": false,
+      "events": ["double", "+triple", "+quad", "+ace", "+wipe", "+match"],
+      "how": "Rewind reads the big words on the screen in its own recording.",
+      "limits": ["Reading words can miss something, or see a word that means nothing."]
+    }
+  ]
+}

@@ -1,10 +1,10 @@
-; Installer for Aybarsatak's Rewind (Inno Setup 6).
-; Build: put the release files in ..\release\stage, then run
-;   ISCC.exe packaging\setup.iss
+; Installer for Aybarsatak's Rewind (Inno Setup 6). packaging\build.ps1 runs it.
 ; Installs for the current user only (no admin prompt), adds Start menu and desktop
 ; shortcuts, optionally starts with Windows, and registers an uninstaller.
 
-#define AppVersion "4.0.1"
+#ifndef AppVersion
+  #error Run packaging\build.ps1 instead: it knows the version and has the files ready
+#endif
 #define AppName "Aybarsatak's Rewind"
 
 [Setup]
@@ -34,6 +34,15 @@ UninstallDisplayIcon={app}\Rewind.exe
 CloseApplications=yes
 RestartApplications=no
 Uninstallable=not IsPortable
+#ifdef Signed
+; Setup and the uninstaller start copies of themselves, which have to be signed as well.
+SignedUninstaller=yes
+#if Signed == "tool"
+SignTool=rewind
+#else
+SignedUninstallerDir=..\release\sign
+#endif
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"

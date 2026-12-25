@@ -15,8 +15,6 @@ const LAB = [
     ['name_by_game', 'Name clips after their game', 'New clips are called “Rocket League 2026-12-23 18-04” instead of “untitled”.']]],
   ['While you play', [
     [c => row('Mark a moment', 'A key that remembers the moment without saving a clip. The next clip that contains it shows where it is.', `<button class="key ${listening === 'mark_hotkey' ? 'listen' : ''}" data-key="mark_hotkey">${listening === 'mark_hotkey' ? 'Press a key' : c.mark_hotkey ? esc(prettyKey(c.mark_hotkey)) : 'None'}</button>${c.mark_hotkey ? '<button data-clearkey="mark_hotkey">Remove</button>' : ''}`)],
-    ['auto_cs2', 'Clip multi-kills in Counter-Strike 2', 'Saves a clip by itself after several kills in one round. The game reports them through Valve\'s official interface: Rewind puts one small file (gamestate_integration_rewind.cfg) into the game\'s settings folder, and takes it out again when you switch this off. These clips stay on your PC until you share them.'],
-    [c => labOn('auto_cs2') && row('Kills it takes', '<span id="autoSt">Looking for the game</span>', seg('auto_kills', [[2, '2'], [3, '3'], [4, '4'], [5, 'Ace']], c.auto_kills), 'sub2')],
     ['hide_window', 'Keep Rewind\'s window out of clips', 'It looks the same on your monitor, but clips, screenshots and people you share your screen with don\'t see it.'],
     ['streamer', 'Hide names in pop-ups', 'Pop-ups say that there is news, but not who it is from or what they wrote. For when others can see your screen.', 'social']]],
   ['Friends', [
@@ -27,11 +25,6 @@ function labRows(c) {
   const one = ([k, t, n, need]) => typeof k === 'function' ? k(c) || '' : need === 'social' && !c.social ? '' : row(t, n, `<label class="switch"><input type="checkbox" data-lab="${k}" ${c.lab?.[k] ? 'checked' : ''} aria-label="${esc(t)}"><span></span></label>`);
   return '<p class="small muted" style="margin:11px 0 4px">Switch on what you like. What\'s off does nothing in the background.</p>'
     + LAB.map(([t, l]) => [t, l.map(one).join('')]).filter(x => x[1]).map(([t, h]) => `<h3 class="sh">${t}</h3>${h}`).join('');
-}
-/** How it's going with Counter-Strike, for the settings page. */
-async function autoSeen() {
-  if (!$('#autoSt')) return; const a = await call('autoInfo').catch(() => null), e = $('#autoSt'); if (!e || !a) return;
-  e.textContent = !a.found ? 'Counter-Strike 2 wasn\'t found on this PC' : a.trouble ? `It doesn't work right now: ${a.trouble}` : a.heard !== null ? `Works. The game last reported ${a.heard < 60 ? 'just now' : ago(Date.now() - a.heard * 1000)}` : 'Ready. If the game is running, start it again once';
 }
 
 // ---------- moments of a clip ----------

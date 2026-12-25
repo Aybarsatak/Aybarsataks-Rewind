@@ -6,6 +6,8 @@
 //! - it carries a valid signature for exactly this version, made with the developer's
 //!   private key (which is not on GitHub). Someone who took over the GitHub account
 //!   still couldn't push a fake update, or pass off an old version as a new one.
+//! - if this copy is signed by a publisher that Windows knows, the update is as well,
+//!   and by the same one (see docs/SIGNING.md)
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 
 use crate::render::Cancel;
-use crate::{crypto, upload, util, App, UserEvent};
+use crate::{crypto, sign, upload, util, App, UserEvent};
 
 pub const REPO: &str = "Aybarsatak/Aybarsataks-Rewind";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -28,6 +30,10 @@ pub const PUBLIC_KEY: [u8; 64] = [
     0x3b, 0x95, 0xb5, 0xc1, 0x6e, 0xa1, 0xd9, 0x02, 0xbb, 0x13, 0x33, 0x82, 0x58, 0x54, 0xe3, 0xaf, 0xa7, 0xcf, 0x0a, 0x53, 0x75, 0x93, 0x89, 0x54, 0xc3, 0x33,
     0x11, 0xde, 0x76, 0x43, 0xab, 0x3a, 0x0f, 0x03, 0x74, 0x29, 0x44, 0x32,
 ];
+
+/// Other publishers whose signature is fine too. When the name in the certificate is going to
+/// change, a version that still has the old one has to bring the new one in here first.
+const ALSO_BY: &[&str] = &[];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Asset {
@@ -67,7 +73,7 @@ impl Updater {
     pub fn view(&self) -> Value {
         let s = self.state.lock().unwrap();
         json!({
-            "current": CURRENT, "stage": s.stage, "progress": s.progress, "error": s.error, "checked": s.checked,
+            "current": CURRENT, "signer": sign::known(), "stage": s.stage, "progress": s.progress, "error": s.error, "checked": s.checked,
             "found": s.found.as_ref().map(|r| json!({ "version": r.version, "notes": r.notes, "date": r.date, "size": r.setup.size })),
             "page": format!("https://github.com/{REPO}/releases"),
         })
@@ -149,7 +155,29 @@ fn check_file(path: &Path, r: &Release, signature: &[u8]) -> Result<()> {
         bail!("the download is damaged (its checksum is wrong)");
     }
     let sig = base64::engine::general_purpose::STANDARD.decode(String::from_utf8_lossy(signature).trim()).map_err(|_| anyhow!("the update's signature can't be read"))?;
-    crypto::verify_p256(&PUBLIC_KEY, &crypto::sha256(signed_text(&r.version, &sum).as_bytes()), &sig).map_err(|_| anyhow!("the update isn't signed by Rewind's developer, so it was refused"))
+    crypto::verify_p256(&public_key(), &crypto::sha256(signed_text(&r.version, &sum).as_bytes()), &sig).map_err(|_| anyhow!("the update isn't signed by Rewind's developer, so it was refused"))?;
+    match sign::mine() {
+        Some(me) => same_publisher(me, sign::publisher(path)),
+        None => Ok(()),
+    }
+}
+
+/// A signed copy only takes updates from its own publisher.
+fn same_publisher(me: &str, update: Result<String>) -> Result<()> {
+    match update {
+        Ok(p) if p == me || ALSO_BY.contains(&p.as_str()) => Ok(()),
+        Ok(p) => bail!("your copy is signed by {me}, but the update is signed by {p}, so it was refused"),
+        Err(e) => bail!("your copy is signed by {me}, but the update isn't: {e:#}. It was refused"),
+    }
+}
+
+/// Test builds can be given another key, so that nothing has to be signed with the real one.
+fn public_key() -> [u8; 64] {
+    #[cfg(feature = "live-ui")]
+    if let Some(k) = std::env::var("REWIND_TEST_KEY").ok().and_then(|k| base64::engine::general_purpose::STANDARD.decode(k).ok()).and_then(|k| k.try_into().ok()) {
+        return k;
+    }
+    PUBLIC_KEY
 }
 
 /// Ask GitHub for a newer version. `quiet`: a background check, which keeps failures
@@ -162,6 +190,7 @@ pub fn check(app: &App, proxy: &EventLoopProxy<UserEvent>, quiet: bool) -> Resul
     if !quiet {
         u.set(proxy, |s| (s.stage, s.error) = ("checking", String::new()));
     }
+    sign::mine(); // for the settings page
     let host = test_host();
     let url = match &host {
         Some(h) => format!("{h}/latest"),
@@ -358,6 +387,13 @@ mod tests {
         for bad in ["https://github.com/someone/else/releases/download", "http://github.com/Aybarsatak/Aybarsataks-Rewind/releases/download", "https://evil.example"] {
             assert!(read_release(&release("v99.0.0", bad), None).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_the_same_publisher() {
+        assert!(same_publisher("Somebody", Ok("Somebody".into())).is_ok());
+        assert!(same_publisher("Somebody", Ok("Somebody Else".into())).unwrap_err().to_string().contains("refused"));
+        assert!(same_publisher("Somebody", Err(anyhow!("it has no signature"))).unwrap_err().to_string().contains("no signature"));
     }
 
     #[test]

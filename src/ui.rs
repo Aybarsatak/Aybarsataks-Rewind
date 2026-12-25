@@ -30,6 +30,7 @@ fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
         "sound.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/sound.js")),
         "games.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/games.js")),
         "lab.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/lab.js")),
+        "auto.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/auto.js")),
         "friends.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/friends.js")),
         "social.css" => ("text/css; charset=utf-8", include_bytes!("../ui/social.css")),
         "social.js" => ("text/javascript; charset=utf-8", include_bytes!("../ui/social.js")),
@@ -301,6 +302,7 @@ fn settings(app: &App) -> Value {
         "customSound": sound::custom_path().exists(),
         "feedbackTo": feedback::recipient(&cfg).is_some(),
         "feedbackBad": !cfg.feedback_email.trim().is_empty() && !feedback::valid(cfg.feedback_email.trim()),
+        "kinds": auto::kinds(),
         "version": env!("CARGO_PKG_VERSION"),
         "profile": std::env::var("REWIND_PROFILE").unwrap_or_default(),
     })
@@ -512,7 +514,10 @@ fn run(app: &App, proxy: &EventLoopProxy<UserEvent>, cmd: &str, args: &Value) ->
         // extra clip settings
         "moments" => return lab::moments(&app.lib, &app.loud, name),
         "reel" => return Ok(json!(lab::reel(&app.lib, &app.loud, &names(args), &progress)?)),
+        // clips that save themselves
         "autoInfo" => return Ok(auto::info(app)),
+        "seen" => app.lib.seen(&names(args), args["keep"].as_bool().unwrap_or(false)),
+        "clipWords" => return Ok(json!(auto::words_in(app, name, args["at"].as_f64().unwrap_or(0.0))?)),
         "jobs" => return Ok(app.jobs.list()),
         "cancelJob" => app.jobs.cancel(id()),
         "retryJob" => app.jobs.retry(id()),

@@ -139,6 +139,12 @@ pub fn last_latency_ms() -> Option<f64> {
     (a != 0 && s > a).then(|| (s - a) as f64 / 1e4)
 }
 
+/// Was the last trigger too long ago to play something for it now? There may have been no
+/// speakers in the meantime, and a sound out of nowhere only confuses.
+fn late() -> bool {
+    util::qpc_hns().saturating_sub(ASKED_AT.load(Ordering::Acquire)) > 20_000_000
+}
+
 fn start_player() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
@@ -157,18 +163,27 @@ fn start_player() {
             loop {
                 if let Err(e) = serve(&mut again) {
                     eprintln!("clip sound: {e}");
-                    // No speakers right now: wait for a trigger or a few seconds, then retry.
-                    if !again {
-                        let _ = WaitForSingleObject(HANDLE(RELOAD_EV.load(Ordering::Acquire) as _), 3000);
-                    }
+                    // No speakers right now. They may be back in a moment, or not for hours: a
+                    // player like Spotify can have them to itself.
+                    again &= !late();
+                    let _ = WaitForSingleObject(HANDLE(RELOAD_EV.load(Ordering::Acquire) as _), if again { 100 } else { 3000 });
                 }
             }
         });
     });
 }
 
+unsafe fn speakers(en: &IMMDeviceEnumerator) -> Result<IMMDevice> {
+    // A test can't take away the real ones, so it says which others to use.
+    #[cfg(feature = "live-ui")]
+    if let Some(n) = std::env::var("REWIND_TEST_SPEAKERS").ok().and_then(|n| n.parse().ok()) {
+        return Ok(en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?.Item(n)?);
+    }
+    Ok(en.GetDefaultAudioEndpoint(eRender, eConsole)?)
+}
+
 unsafe fn device_id(en: &IMMDeviceEnumerator) -> Result<String> {
-    let p = en.GetDefaultAudioEndpoint(eRender, eConsole)?.GetId()?;
+    let p = speakers(en)?.GetId()?;
     let s = p.to_string().unwrap_or_default();
     CoTaskMemFree(Some(p.0 as _));
     Ok(s)
@@ -179,7 +194,7 @@ unsafe fn device_id(en: &IMMDeviceEnumerator) -> Result<String> {
 unsafe fn serve(again: &mut bool) -> Result<()> {
     let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let id = device_id(&en)?;
-    let client: IAudioClient = en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+    let client: IAudioClient = speakers(&en)?.Activate(CLSCTX_ALL, None)?;
     let fmt = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
     let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400_000, 0, &fmt, None)?; // 40 ms buffer
@@ -229,6 +244,9 @@ unsafe fn serve(again: &mut bool) -> Result<()> {
                 }
                 continue;
             }
+        }
+        if late() {
+            continue;
         }
         if let Err(e) = client.Start() {
             *again = true;

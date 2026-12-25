@@ -1,6 +1,6 @@
 // The settings page, themes and start-up.
 'use strict';
-const SECTIONS = [['recording', 'Recording', 'monitor'], ['keys', 'Hotkeys and sounds', 'sound'], ['shotset', 'Screenshots', 'camera'], ['lab', 'Extra clip settings', 'clips'], ['sharing', 'Sharing and accounts', 'upload'], ['people', 'Friends and privacy', 'friends'], ['storage', 'Storage and archive', 'archive'],
+const SECTIONS = [['recording', 'Recording', 'monitor'], ['keys', 'Hotkeys and sounds', 'sound'], ['shotset', 'Screenshots', 'camera'], ['auto', 'Automatic clips', 'bolt'], ['lab', 'Extra clip settings', 'clips'], ['sharing', 'Sharing and accounts', 'upload'], ['people', 'Friends and privacy', 'friends'], ['storage', 'Storage and archive', 'archive'],
   ['look', 'Appearance', 'palette'], ['updates', 'Updates', 'refresh'], ['about', 'General', 'gear']];
 const LENGTHS = [[15, '15 s'], [30, '30 s'], [60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [0, 'Whole session']];
 
@@ -64,6 +64,8 @@ function renderSettings() {
     ${row('Which screen', '', sel('shot_monitor', [...mons.map(m => [m.index, m.label]), ...(mons.length > 1 ? [[-1, 'All monitors, one picture each']] : [])], c.shot_monitor))}
     ${row('Save to', esc(S.shotsDir), `<button data-do="shotsdir">Change</button>${c.shots_dir ? '<button data-do="shotsdef">Default</button>' : ''}<button data-do="shotsopen" title="Open folder" aria-label="Open folder" class="sq">${icon('folder')}</button>`)}
   </section>
+
+  <section class="sec" id="s-auto"><h2>Automatic clips</h2>${autoRows(c)}</section>
 
   <section class="sec" id="s-lab"><h2>Extra clip settings</h2>${labRows(c)}</section>
 
@@ -202,7 +204,7 @@ function renderUpdates() {
   const note = st === 'checking' ? 'Checking' : st === 'error' ? `<span style="color:var(--bad)">${esc(u.error)}</span>` : st === 'downloading' ? `Downloading, ${Math.round(u.progress * 100)}%` : st === 'ready' ? `Rewind ${esc(f.version)} is downloaded and its signature is valid` : st === 'installing' ? 'Installing' : f ? `Rewind ${esc(f.version)} is available (${size(f.size)})` : u.checked ? `You're up to date. Checked ${when(u.checked)}` : 'Not checked yet';
   b.innerHTML = row(`Rewind ${esc(u.current || S.version)}`, note, st === 'downloading' ? '<button data-u="cancel">Cancel</button>' : st === 'ready' ? '<button class="primary" data-u="install">Install and restart</button>' : (f && st !== 'installing' ? '<button data-u="notes">What\'s new</button><button class="primary" data-u="get">Download</button>' : '') + `<button data-u="check" ${['checking', 'installing'].includes(st) ? 'disabled' : ''}>Check now</button>`)
     + (st === 'downloading' ? `<div class="bar"><i style="width:${u.progress * 100}%"></i></div>` : '') + row('Check for updates automatically', 'Rewind looks every half hour and shows a pop-up when a new version is out. You decide when to install it.', sw('auto_update', c.auto_update, 'Automatic update checks'))
-    + '<p class="small muted" style="margin:10px 0">Updates only come from Rewind\'s own GitHub page. Each one is signed, and Rewind refuses to run a file whose signature or checksum doesn\'t match.</p>';
+    + `<p class="small muted" style="margin:10px 0">Updates only come from Rewind's own GitHub page. Each one is signed, and Rewind refuses to run a file whose signature or checksum doesn't match.${u.signer ? ` Windows confirms that your copy was published by ${esc(u.signer)}, so only updates from the same publisher are accepted.` : ''}</p>`;
 }
 
 // ---------- events ----------

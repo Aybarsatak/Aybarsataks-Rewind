@@ -76,6 +76,16 @@ pub struct Meta {
     pub tagged: Vec<Friend>,
     /// Moments worth jumping to.
     pub marks: Vec<Mark>,
+    /// Windows blacked out a protected video in it.
+    pub hidden: bool,
+    /// Programs that aren't in its sound, because they had a sound device to themselves.
+    pub unheard: Vec<String>,
+    /// Rewind saved it by itself.
+    pub auto: bool,
+    /// Rewind saved it by itself, and nobody has looked at it yet.
+    pub fresh: bool,
+    /// The user wants to keep it: they said so, or gave it a name.
+    pub kept: bool,
 }
 
 /// A moment in a clip: how many seconds in, and what happened.
@@ -84,6 +94,8 @@ pub struct Meta {
 pub struct Mark {
     pub at: f64,
     pub text: String,
+    /// What it was ("triple headshot"), in the words of assets/games.json, if a game said so.
+    pub kind: String,
 }
 
 /// A friend on Medal.
@@ -101,6 +113,11 @@ impl Meta {
     pub fn playable(&self) -> bool {
         !self.hdr && matches!(self.codec.as_str(), "h264" | "vp8" | "vp9" | "av1")
     }
+
+    /// A clip nobody asked for and nobody did anything with, so it may go when space gets short.
+    pub fn loose(&self) -> bool {
+        self.auto && !self.kept && self.archived.is_none() && !self.favorite && !self.sent && self.edit.is_none() && self.uploads.is_empty() && self.categories.is_empty() && self.tagged.is_empty()
+    }
 }
 
 /// A freshly recorded clip.
@@ -110,11 +127,17 @@ pub struct NewClip<'a> {
     pub tracks: Vec<TrackInfo>,
     pub game: Option<Found>,
     pub marks: Vec<Mark>,
+    /// Rewind saved it by itself.
+    pub auto: bool,
     pub session: String,
     pub monitor: u32,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// Windows blacked out a protected video in it.
+    pub hidden: bool,
+    /// Programs that aren't in its sound, because they had a sound device to themselves.
+    pub unheard: Vec<String>,
 }
 
 /// An editor project that isn't tied to one clip.
@@ -415,11 +438,15 @@ impl Library {
                 exe: c.game.as_ref().map(|g| g.exe()).unwrap_or_default(),
                 game: c.game.map(|g| g.game),
                 marks: c.marks,
+                auto: c.auto,
+                fresh: c.auto,
                 session: c.session,
                 monitor: c.monitor,
                 width: c.width,
                 height: c.height,
                 fps: c.fps,
+                hidden: c.hidden,
+                unheard: c.unheard,
                 codec: "h264".into(),
                 used: now_ms(),
                 ..Default::default()
@@ -472,7 +499,7 @@ impl Library {
         let row = |name: &str, ms: u64, size: u64, m: &Meta| {
             json!({
                 "name": name, "modified": ms, "size": size, "duration": m.duration, "sent": m.sent, "edited": m.edit.is_some(), "tracks": m.tracks.len(),
-                "audio": m.tracks, "volumes": m.edit.as_ref().map(|e| &e["volumes"]), "tagged": m.tagged, "marks": m.marks,
+                "audio": m.tracks, "volumes": m.edit.as_ref().map(|e| &e["volumes"]), "tagged": m.tagged, "marks": m.marks, "hidden": m.hidden, "unheard": m.unheard, "auto": m.auto, "fresh": m.fresh, "kept": m.kept,
                 "game": m.game, "exe": m.exe, "categories": m.categories, "uploads": m.uploads, "favorite": m.favorite, "session": m.session, "monitor": m.monitor,
                 "width": m.width, "height": m.height, "fps": m.fps, "convert": !m.playable(), "archived": m.archived,
             })
@@ -591,6 +618,20 @@ impl Library {
         Ok(())
     }
 
+    /// Clips Rewind saved by itself were looked at; `keep`: and are worth keeping.
+    pub fn seen(&self, names: &[String], keep: bool) {
+        let mut db = self.db.lock().unwrap();
+        let mut changed = false;
+        for n in names {
+            if let Some(m) = db.clips.get_mut(n).filter(|m| m.auto && (m.fresh || keep && !m.kept)) {
+                (m.fresh, m.kept, m.used, changed) = (false, m.kept || keep, now_ms(), true);
+            }
+        }
+        if changed {
+            self.save(&db);
+        }
+    }
+
     /// Note that a friend is in some clips, or isn't.
     pub fn set_tagged(&self, name: &str, friend: &Friend, on: bool) -> Result<()> {
         self.clip_path(name)?;
@@ -688,6 +729,9 @@ impl Library {
         std::fs::rename(&src, self.clips.join(&new)).context("rename failed (is the clip open somewhere?)")?;
         let _ = std::fs::rename(self.thumb_path(old), self.thumb_path(&new));
         self.moved(&mut db, old, &new);
+        if let Some(m) = db.clips.get_mut(&new) {
+            (m.kept, m.fresh) = (m.auto, false);
+        }
         self.save(&db);
         Ok(new)
     }

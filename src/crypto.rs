@@ -43,6 +43,21 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Decrypt what was encrypted with AES block by block (ECB), with the usual padding at the end.
+pub fn decrypt_aes(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    unsafe {
+        let mut k = BCRYPT_KEY_HANDLE::default();
+        BCryptGenerateSymmetricKey(BCRYPT_AES_ECB_ALG_HANDLE, &mut k, None, key, 0).ok()?;
+        let mut out = vec![0u8; data.len()];
+        let mut n = 0u32;
+        let r = BCryptDecrypt(k, Some(data), None, None, Some(&mut out), &mut n, BCRYPT_BLOCK_PADDING).ok();
+        let _ = BCryptDestroyKey(k);
+        r?;
+        out.truncate(n as usize);
+        Ok(out)
+    }
+}
+
 /// Check an ECDSA P-256 signature (64 bytes, r then s) of a SHA-256 hash.
 /// `public_xy` is the public key's X and Y (64 bytes).
 pub fn verify_p256(public_xy: &[u8], hash: &[u8; 32], signature: &[u8]) -> Result<()> {

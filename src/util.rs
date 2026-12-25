@@ -459,6 +459,14 @@ pub fn tie_to_app(child: &Child) {
     }
 }
 
+/// How many bytes are free on the disk a folder is on.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let d = wide(&dir.to_string_lossy());
+    let mut free = 0;
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(PCWSTR(d.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
 /// Move files to the Recycle Bin (recoverable), not a permanent delete.
 pub fn recycle(paths: &[PathBuf]) -> bool {
     use windows::Win32::UI::Shell::*;

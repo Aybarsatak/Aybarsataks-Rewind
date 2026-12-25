@@ -124,8 +124,8 @@ function dialog({title, html = '', ok = 'OK', bad = false, wide = false, cancel 
     s.onpointerdown = e => { if (e.target === s) end(null); };
     s.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); end(null); } };
     if (ready) ready(f, end);
-    (f.querySelector('input[type=text],input[type=password],textarea') || f.querySelector('[data-ok]')).focus();
-    f.querySelector('input[type=text]')?.select();
+    const first = f.querySelector('input[type=text]:not([data-word]),input[type=password],textarea'); (first || f.querySelector('[data-ok]')).focus({preventScroll: !first});
+    if (first?.type === 'text') first.select();
   });
 }
 const ask = (title, text, ok, bad = false) => dialog({title, html: `<p>${esc(text)}</p>`, ok, bad}).then(v => !!v);
@@ -168,12 +168,15 @@ addEventListener('mouseup', e => { if (e.button === 3 && !$('.shade') && !$('#ed
 function goTo(p) {
   if (!p || $('#edframe')) return; const [what, id] = [p.split('/')[0], p.slice(p.indexOf('/') + 1)];
   if (what === 'updates') { show('settings'); return goSection('updates'); }
+  if (what === 'highlights') { trail.length = 0; filter = {kind: 'auto'}; picked.clear(); show('library'); return refresh(); }
+  if (what === 'mine') return refresh().then(() => { trail.length = 0; clip(id) ? openViewer(id) : show('library'); });
   if (!socialOn()) return; trail.length = 0;
   if (what === 'chat') show('chats', {chat: id}); if (what === 'chats') show('chats'); if (what === 'clip') { show('notices'); go('watch', {id}); }
   if (what === 'person') { show('friends'); go('person', id); } if (what === 'requests') show('friends', {tab: 'requests'}); if (what === 'notices') show('notices');
 }
 
 // ---------- recorder status ----------
+const ALONE = 'Some players can ask Windows for a sound device of their own (“exclusive mode”). Then other programs can\'t play on it, and nobody can record what does. You can switch that off in the player\'s settings.';
 async function pollStatus() {
   if (document.hidden) return;
   try { status = await call('status'); } catch { return; }
@@ -182,8 +185,10 @@ async function pollStatus() {
   $('#recSt').textContent = s.recording ? 'Recording' : s.error ? 'Recorder is restarting' : 'Starting';
   $('#recBar').style.width = (full ? clamp(s.buffered / full * 100, 0, 100) : s.recording ? 100 : 0) + '%';
   const cams = s.cams || [], cam = cams.map(c => `${Math.min(c.w, c.h)}p`).join(' + ');
-  $('#recTx').innerHTML = s.recording ? `<kbd>${esc(prettyKey(s.hotkey))}</kbd> saves the last ${full && s.buffered >= full - .5 ? clock(full) : clock(s.buffered)}<br>${esc(cam)}, ${s.fps} fps` : esc((s.error || '').split('\n').pop().slice(0, 120));
-  r.title = s.apps?.length ? 'Sound recorded from: ' + s.apps.join(', ') : '';
+  $('#recTx').innerHTML = s.recording ? `<kbd>${esc(prettyKey(s.hotkey))}</kbd> saves the last ${full && s.buffered >= full - .5 ? clock(full) : clock(s.buffered)}<br>${esc(cam)}, ${s.fps} fps` : esc(s.error);
+  if (s.recording && cams.some(c => c.hidden)) $('#recTx').innerHTML += '<br><span title="Windows blacks out videos from services like Netflix in every recording. Everything else is recorded as always.">A protected video on this screen stays black</span>';
+  if (s.recording && s.alone?.length) $('#recTx').innerHTML += `<br><span title="${esc(ALONE)}">No sound from ${esc(s.alone.join(', '))}: it has a sound device to itself</span>`;
+  r.title = !s.recording && s.detail ? s.detail : s.apps?.length ? 'Sound recorded from: ' + s.apps.join(', ') : '';
   for (const e of $$('.hk')) e.textContent = prettyKey(s.hotkey);
 }
 const prettyKey = k => (k || '').split('+').map(t => t.replace(/^Key([A-Z])$/, '$1').replace(/^Digit(\d)$/, '$1')).join(' + ');
@@ -205,17 +210,17 @@ async function refresh() {
   if (view === 'viewer') viewerChanged();
   if (view === 'games') gamesPaint();
 }
-const FILTERS = {all: ['All clips', 'clips', () => true], fav: ['Favorites', 'star', c => c.favorite], up: ['Shared', 'upload', c => c.uploads.length], notup: ['Not shared yet', 'eye', c => !c.uploads.length]};
-const passes = (c, f) => f.kind === 'game' ? c.game === f.value : f.kind === 'nogame' ? !c.game : f.kind === 'cat' ? c.categories.includes(f.value) : f.kind === 'friend' ? c.tagged.some(t => t.id === f.value) : FILTERS[f.kind][2](c);
+const FILTERS = {all: ['All clips', 'clips', () => true], auto: ['Highlights', 'bolt', c => c.auto], fav: ['Favorites', 'star', c => c.favorite], up: ['Shared', 'upload', c => c.uploads.length], notup: ['Not shared yet', 'eye', c => !c.uploads.length]};
+const passes = (c, f) => f.kind === 'game' ? c.game === f.value : f.kind === 'nogame' ? !c.game : f.kind === 'cat' ? c.categories.includes(f.value) : f.kind === 'friend' ? c.tagged.some(t => t.id === f.value) : f.type ? c.auto && kindsOf(c).has(f.type) : FILTERS[f.kind][2](c);
 function visible() {
   const q = query.trim().toLowerCase(), l = Theme.layout;
-  const out = clips.filter(c => passes(c, filter) && (!q || (bare(c.name) + ' ' + (c.game || '') + ' ' + c.categories.join(' ') + ' ' + c.tagged.map(t => t.name).join(' ')).toLowerCase().includes(q)));
+  const out = clips.filter(c => passes(c, filter) && (!q || (bare(c.name) + ' ' + (c.game || '') + ' ' + c.categories.join(' ') + ' ' + c.tagged.map(t => t.name).join(' ') + ' ' + c.marks.map(m => m.text).join(' ')).toLowerCase().includes(q)));
   const by = {old: (a, b) => a.modified - b.modified, name: (a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}), long: (a, b) => b.duration - a.duration, big: (a, b) => b.size - a.size}[l.sort];
   return by ? out.sort(by) : out;
 }
-function nv(f, label, ic, n, extra = '', pic = '') {
+function nv(f, label, ic, n, extra = '', pic = '', hot = false) {
   const on = view === 'library' && filter.kind === f.kind && filter.value === f.value;
-  return `<button class="nv ${on ? 'on' : ''} ${ic ? '' : pic ? 'sub haspic' : 'sub'}" data-f='${esc(JSON.stringify(f))}' ${extra}>${ic ? icon(ic) : pic}<span class="cut">${esc(label)}</span>${f.kind === 'cat' ? `<span class="more" data-more title="Rename or delete">${icon('dots')}</span>` : ''}<span class="n ${f.kind === 'cat' ? 'swap' : ''}">${n || ''}</span></button>`;
+  return `<button class="nv ${on ? 'on' : ''} ${ic ? '' : pic ? 'sub haspic' : 'sub'}" data-f='${esc(JSON.stringify(f))}' ${extra}>${ic ? icon(ic) : pic}<span class="cut">${esc(label)}</span>${f.kind === 'cat' ? `<span class="more" data-more title="Rename or delete">${icon('dots')}</span>` : ''}<span class="n ${f.kind === 'cat' ? 'swap' : ''} ${hot && n ? 'hot' : ''}">${n || ''}</span></button>`;
 }
 /** The number next to something in the menu; `hot` ones wait for somebody. */
 const badge = (n, hot) => `<span class="n ${hot && n ? 'hot' : ''}">${n ? n > 99 ? '99+' : n : ''}</span>`;
@@ -224,10 +229,11 @@ function renderNav() {
   const item = (k, label, ic, n = '') => `<button class="nv ${here(k) ? 'on' : ''} ${ic ? '' : 'sub'}" data-v="${k}">${ic ? icon(ic) : ''}<span class="cut">${label}</span>${n}</button>`;
   const shut = Theme.layout.folded, group = (k, label, body, extra = '') => `<h3><button class="fold" data-fold="${k}" aria-expanded="${!shut.includes(k)}">${icon(shut.includes(k) ? 'right' : 'down')}${label}</button>${extra}</h3>${shut.includes(k) ? '' : body}`;
   const played = gameList().filter(g => g.n);
-  const mine = Object.entries(FILTERS).map(([k, [l, i, t]]) => nv({kind: k}, l, i, clips.filter(t).length)).join('');
+  if (view === 'support' || (view === 'library' && filter.kind === 'auto')) localStorage.setItem('knowsAuto', 1);
+  const mine = Object.entries(FILTERS).map(([k, [l, i, t]]) => k === 'auto' ? nv({kind: k}, l, i, fresh().length || (autoOn() || localStorage.getItem('knowsAuto') ? 0 : 'New'), '', '', true) : nv({kind: k}, l, i, clips.filter(t).length)).join('');
   $('#navs').innerHTML = (socialOn() ? item('home', 'Home', 'home') + item('chats', 'Messages', 'comment', badge(unreadChats(), true)) + item('notices', 'Notifications', 'bell', badge(news.unread, true))
       + item('friends', 'Friends', 'friends', badge(friends?.filter(f => f.online).length)) + item('requests', 'Requests', '', badge(news.requests, true)) + item('featured', "Clips I'm in", 'tag') + item('me', 'My profile', 'user') + group('mine', 'My clips', mine) : mine)
-    + group('games', 'Games', played.slice(0, 8).map(g => nv({kind: 'game', value: g.name}, g.name, '', g.n, 'data-drop', gamePic(g.name, 'tiny'))).join('') + item('games', played.length > 8 ? `All ${played.length} games` : played.length ? 'All games' : 'Add games', ''))
+    + group('games', 'Games', played.slice(0, 8).map(g => nv({kind: 'game', value: g.name}, g.name, '', g.n, 'data-drop', gamePic(g.name, 'tiny'))).join('') + item('games', played.length > 8 ? `All ${played.length} games` : played.length ? 'All games' : 'Add games', '') + item('support', 'Supported games', ''))
     + group('cats', 'Categories', categories.map(c => nv({kind: 'cat', value: c}, c, '', clips.filter(x => x.categories.includes(c)).length, 'data-drop')).join('') || '<p class="small muted" style="margin:0 8px">Make one, then drag clips onto it.</p>', `<button class="plain sm sq" id="addCat" title="New category" aria-label="New category">${icon('plus')}</button>`)
     + group('more', 'More', item('shots', 'Screenshots', 'camera') + item('projects', 'Projects', 'layers', badge(projects.length)) + item('archive', 'Archive', 'archive', badge(archived.length))
       + item('settings', 'Settings', 'gear', upd.found ? '<span class="dotb" title="Update available"></span>' : '') + `<button class="nv" id="fbNav">${icon('comment')}<span>Feedback</span></button>`);
@@ -275,8 +281,8 @@ function renderBar() {
       <button class="sm" title="Favorite" data-a="fav">${icon('star')}<span class="lbl">Favorite</span></button><button class="sm" title="Game" data-a="game">${icon('game')}<span class="lbl">Game</span></button><button class="sm" title="Category" data-a="cat">${icon('tag')}<span class="lbl">Category</span></button><button class="sm" title="Friends" data-a="tag">${icon('friends')}<span class="lbl">Friends</span></button><button class="sm" title="Edit together" data-a="proj">${icon('layers')}<span class="lbl">Edit together</span></button>
       <button class="sm bad" title="Delete" data-a="del">${icon('trash')}<span class="lbl">Delete</span></button><span class="join"><button class="sm primary" data-a="up">${icon('upload')}${uploadLabel(n)}</button><button class="sm primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span>`;
   } else {
-    b.innerHTML = `<button class="plain sm" data-a="sort">${SORTS[l.sort]}${icon('down')}</button><button class="plain sm" data-a="group">${GROUPS[l.group]}${icon('down')}</button>${games.some(g => clips.some(c => c.game === g.name)) ? `<button class="plain sm" data-a="onegame"><span class="cut">${esc(filter.kind === 'game' ? filter.value : filter.kind === 'nogame' ? 'Without a game' : 'All games')}</span>${icon('down')}</button>` : ''}<span class="grow"></span>
-      ${filter.kind === 'fav' && labOn('reel') && visible().length > 1 ? `<button class="plain sm" data-a="reel">${icon('star')}Highlight reel</button>` : ''}<button class="plain sm" data-a="import">${icon('plus')}Import videos</button><button class="plain sm" data-a="folder">${icon('folder')}Open folder</button>
+    b.innerHTML = `<button class="plain sm" data-a="sort">${SORTS[l.sort]}${icon('down')}</button><button class="plain sm" data-a="group">${GROUPS[l.group]}${icon('down')}</button>${games.some(g => clips.some(c => c.game === g.name)) ? `<button class="plain sm" data-a="onegame"><span class="cut">${esc(filter.kind === 'game' ? filter.value : filter.kind === 'nogame' ? 'Without a game' : 'All games')}</span>${icon('down')}</button>` : ''}${autoBar()}<span class="grow"></span>
+      ${(filter.kind === 'auto' || filter.kind === 'fav' && labOn('reel')) && visible().length > 1 ? `<button class="plain sm" data-a="reel">${icon('star')}Highlight reel</button>` : ''}<button class="plain sm" data-a="import">${icon('plus')}Import videos</button><button class="plain sm" data-a="folder">${icon('folder')}Open folder</button>
       <button class="sm sq plain ${l.view === 'grid' ? 'on' : ''}" data-a="grid" title="Grid" aria-label="Grid">${icon('grid')}</button><button class="sm sq plain ${l.view === 'list' ? 'on' : ''}" data-a="list" title="List" aria-label="List">${icon('list')}</button>`;
   }
 }
@@ -292,6 +298,8 @@ $('#bar1').onclick = async e => {
     case 'onegame': return menu(b, [{text: 'All games', on: !['game', 'nogame'].includes(filter.kind), run: () => onlyGame({kind: 'all'})}, '-', ...gameList().filter(g => g.n).slice(0, 18).map(g => ({text: g.name, on: filter.value === g.name && filter.kind === 'game', run: () => onlyGame({kind: 'game', value: g.name})})), '-', {text: 'Without a game', on: filter.kind === 'nogame', run: () => onlyGame({kind: 'nogame'})}]);
     case 'tag': return tagDialog(names);
     case 'proj': return labOn('reel') ? menu(b, [{text: 'Edit together', icon: 'layers', run: () => editTogether(names)}, {text: 'Make a highlight reel', icon: 'star', run: () => makeReel(names)}]) : editTogether(names);
+    case 'type': return typeMenu(b);
+    case 'review': return startReview(fresh().map(c => c.name).reverse());
     case 'reel': return makeReel(visible().map(c => c.name).reverse());
     case 'del': return deleteClips(names);
     case 'up': picked.clear(); renderClips(); return share(names);
@@ -326,7 +334,7 @@ function card(c) {
   const j = jobs.find(j => j.clip === c.name && !j.over), up = [...new Set(c.uploads.map(u => u.target))];
   return `<div class="card ${picked.has(c.name) ? 'sel' : ''}" data-n="${esc(c.name)}" role="button" tabindex="0" draggable="true" aria-label="${esc(bare(c.name))}">
     <div class="th"><img src="/thumb/${enc(c.name)}?v=${c.modified}" alt="" loading="lazy">
-      <span class="len">${clock(c.duration)}</span><div class="marks">${c.edited ? '<span class="mk">Edited</span>' : ''}${up.map(t => `<span class="mk">${SITES[t]}</span>`).join('')}</div>
+      <span class="len">${clock(c.duration)}</span><div class="marks">${autoMark(c)}${c.edited ? '<span class="mk">Edited</span>' : ''}${up.map(t => `<span class="mk">${SITES[t]}</span>`).join('')}</div>
       <button class="pick" tabindex="-1" aria-label="Select">${icon('check')}</button><button class="fav ${c.favorite ? 'on' : ''}" tabindex="-1" aria-label="Favorite" title="Favorite">${icon('star')}</button>
       ${j ? `<div class="busy" data-job="${j.id}"><span>${esc(stage(j))}</span><div class="bar"><i style="width:${j.progress * 100}%"></i></div></div>` : ''}</div>
     <div class="inf"><b class="cut">${esc(bare(c.name))}</b><small class="cut">${[c.game, when(c.modified), lines(c), size(c.size)].filter(Boolean).map(esc).join(', ')}</small>
@@ -360,7 +368,7 @@ function renderClips() {
   renderBar();
   box.classList.toggle('picking', picked.size > 0); box.classList.toggle('rows', l.view === 'list');
   if (!list.length) {
-    box.innerHTML = clips.length ? `<div class="empty"><h2>Nothing here</h2>${query ? 'No clip matches your search.' : 'No clips in this group yet.'}</div>`
+    box.innerHTML = filter.kind === 'auto' && !filter.type && !query ? noHighlights() : clips.length ? `<div class="empty"><h2>Nothing here</h2>${query ? 'No clip matches your search.' : 'No clips in this group yet.'}</div>`
       : `<div class="empty"><img src="/icon.png" alt=""><h2>No clips yet</h2>Rewind is recording in the background. When something good happens, press <kbd class="hk">${esc(prettyKey(status.hotkey || 'F8'))}</kbd> and the last moments are saved here. Nothing is uploaded until you say so.</div>`;
     return;
   }
@@ -394,9 +402,10 @@ async function renameClip(n) {
 let vw = null; // {name, tab, video, comments}
 const vEl = $('#viewer');
 function stopVideo() { const v = vEl.querySelector('video'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); } }
-function closeViewer() { if (vw) { endComments(); closeSound(); stopVideo(); vEl.innerHTML = ''; vw = null; } }
+function closeViewer() { review = null; if (vw) { endComments(); closeSound(); stopVideo(); vEl.innerHTML = ''; vw = null; } }
 async function openViewer(name, at = 0) {
   const c = clip(name); if (!c) return;
+  if (c.fresh) { c.fresh = false; call('seen', {names: [name]}).then(renderNav).catch(() => {}); }
   const tab = vw?.tab || 'info'; if (vw) { endComments(); stopVideo(); }
   vw = {name, tab};
   if (view !== 'viewer') show('viewer');
@@ -404,7 +413,7 @@ async function openViewer(name, at = 0) {
   vEl.innerHTML = `<div class="top"><button class="plain sq" data-a="back" title="Back" aria-label="Back">${icon('back')}</button><input class="titlein" type="text" value="${esc(bare(name))}" aria-label="Clip name" spellcheck="false" maxlength="120">
       ${mates.length > 1 ? `<div class="seg">${mates.map(m => `<button data-mate="${esc(m.name)}" class="${m.name === name ? 'on' : ''}">Monitor ${m.monitor}</button>`).join('')}</div>` : ''}<span class="grow"></span>
       <button class="sq plain ${c.favorite ? 'on' : ''}" data-a="fav" title="Favorite" aria-label="Favorite">${icon('star')}</button><button data-a="cat">${icon('tag')}<span class="lbl">Category</span></button><button class="bad sq" data-a="del" title="Delete" aria-label="Delete">${icon('trash')}</button>
-      <button data-a="edit">${icon('edit')}Edit</button><span class="join"><button class="primary" data-a="up">${icon('upload')}${uploadLabel(1)}</button><button class="primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span></div>
+      <button data-a="edit">${icon('edit')}Edit</button><span class="join"><button class="primary" data-a="up">${icon('upload')}${uploadLabel(1)}</button><button class="primary" data-a="upm" aria-label="More ways to share">${icon('down')}</button></span></div>${reviewBar()}
     <div class="body"><div class="screen"><video controls autoplay playsinline controlslist="nodownload noremoteplayback" disablepictureinpicture></video><div class="busy hidden"><span>Getting this video ready to play</span><div class="bar"><i></i></div></div></div>
       <div class="side"><section class="snd"></section><div class="tabs"><button data-t="info">Details</button><button data-t="com">Comments</button></div><div class="pane"></div></div></div>`;
   renderPane();
@@ -426,9 +435,9 @@ function renderPane() {
   for (const b of vEl.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.t === vw.tab);
   if (vw.tab === 'com') return renderComments(p, c);
   endComments();
-  p.innerHTML = `<h3>Game</h3><div class="tagged"><button class="gameb" data-a="game">${c.game ? gamePic(c.game) : icon('game')}<span class="cut">${esc(c.game || 'No game')}</span>${icon('edit')}</button></div>
-    ${momentChips()}<h3>Friends in it</h3><div class="tagged">${c.tagged.map(t => `<span class="chip">${esc(t.name)}<button data-untag="${esc(t.id)}" title="Remove" aria-label="Remove ${esc(t.name)}">${icon('x')}</button></span>`).join('')}<button class="sm" data-a="tag">${icon('friends')}Tag friends</button></div>
-    <h3>This clip</h3><dl class="facts">${[['Recorded', new Date(c.modified).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})], ['Length', clock(c.duration)], ['Picture', c.width ? `${c.width} × ${c.height}` : ''], ['Frame rate', c.fps ? c.fps + ' fps' : ''], ['Sound tracks', c.tracks], ['Size', size(c.size)], ['Categories', c.categories.join(', ')]].filter(x => x[1]).map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
+  p.innerHTML = `<h3>Game</h3><div class="tagged"><button class="gameb" data-a="game">${c.game ? gamePic(c.game) : icon('game')}<span class="cut">${esc(c.game || 'No game')}</span>${icon('edit')}</button>${c.auto ? '' : `<button class="sm plain" data-a="likethis" title="Choose words on the screen that save a clip from now on">${icon('bolt')}Clip this by itself</button>`}</div>
+    ${momentChips()}${c.hidden ? '<p class="small muted" style="margin:14px 0 0">A protected video, like from Netflix, was on the monitor while this was recorded. Windows blacks such videos out in every recording, so that part is black.</p>' : ''}${c.unheard?.length ? `<p class="small muted" style="margin:14px 0 0">You won't hear ${esc(c.unheard.join(' and '))} in this clip. ${esc(ALONE)}</p>` : ''}<h3>Friends in it</h3><div class="tagged">${c.tagged.map(t => `<span class="chip">${esc(t.name)}<button data-untag="${esc(t.id)}" title="Remove" aria-label="Remove ${esc(t.name)}">${icon('x')}</button></span>`).join('')}<button class="sm" data-a="tag">${icon('friends')}Tag friends</button></div>
+    <h3>This clip</h3><dl class="facts">${[['Saved by', c.auto ? 'Rewind, by itself' : ''], ['Recorded', new Date(c.modified).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})], ['Length', clock(c.duration)], ['Picture', c.width ? `${c.width} × ${c.height}` : ''], ['Frame rate', c.fps ? c.fps + ' fps' : ''], ['Sound tracks', c.tracks], ['Size', size(c.size)], ['Categories', c.categories.join(', ')]].filter(x => x[1]).map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>
     <p style="margin:12px 0 0"><button class="sm" data-a="folder">${icon('folder')}Show in folder</button></p>
     <h3>Shared</h3>${c.uploads.map(u => `<div class="up"><div class="grow"><b>${SITES[u.target]}</b><div class="small muted cut">${esc(u.url)}</div></div><button class="sm sq plain" data-copy="${esc(u.url)}" title="Copy link" aria-label="Copy link">${icon('copy')}</button><button class="sm sq plain" data-open="${esc(u.url)}" title="Open" aria-label="Open">${icon('external')}</button></div>`).reverse().join('') || '<p class="muted small" style="margin:0">Only on this PC so far.</p>'}`;
 }
@@ -453,6 +462,7 @@ vEl.onclick = async e => {
     case 'del': return deleteClips([n]);
     case 'tag': return tagDialog([n]);
     case 'game': return pickGame([n]);
+    case 'likethis': return likeThis(n);
     case 'edit': await saveSound(); return openEditor({clip: n});
     case 'up': return share([n]);
     case 'medal': return share([n], 'medal');

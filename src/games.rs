@@ -86,6 +86,14 @@ const KNOWN: &[(&str, &str)] = &[
     ("fc26.exe", "EA SPORTS FC 26"),
 ];
 
+/// Programs that only start games.
+const LAUNCHERS: &[&str] = &[
+    "steam.exe", "steamwebhelper.exe", "gameoverlayui.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "galaxyclient.exe", "battle.net.exe", "agent.exe", "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe", "riot client.exe",
+    "leagueclient.exe", "leagueclientux.exe", "leagueclientuxrender.exe", "eadesktop.exe", "origin.exe", "ubisoftconnect.exe", "upc.exe", "uplay.exe", "rockstarlauncher.exe", "launcher.exe", "launcherpatcher.exe", "playgtav.exe", "socialclubhelper.exe",
+    "minecraftlauncher.exe", "minecraft.exe", "lunar client.exe", "badlion client.exe", "prismlauncher.exe", "curseforge.exe", "robloxplayerlauncher.exe", "hoyoplay.exe", "faceit.exe", "itch.exe", "playnite.desktopapp.exe",
+    "playnite.fullscreenapp.exe", "start_protected_game.exe", "fivem.exe", "overwolf.exe",
+];
+
 /// Never a game, not even when it fills the screen or comes from Steam.
 const NEVER: &[&str] = &[
     // Windows
@@ -94,11 +102,8 @@ const NEVER: &[&str] = &[
     "wallpaper32.exe", "wallpaper64.exe", "scrnsave.scr", "mstsc.exe", "vmconnect.exe", "teamviewer.exe", "anydesk.exe", "parsecd.exe", "moonlight.exe",
     // browsers
     "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "zen.exe", "librewolf.exe", "waterfox.exe", "iexplore.exe", "chromium.exe", "thorium.exe", "floorp.exe", "duckduckgo.exe", "tor.exe",
-    // launchers
-    "steam.exe", "steamwebhelper.exe", "gameoverlayui.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "galaxyclient.exe", "battle.net.exe", "agent.exe", "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe", "riot client.exe",
-    "leagueclient.exe", "leagueclientux.exe", "leagueclientuxrender.exe", "eadesktop.exe", "origin.exe", "ubisoftconnect.exe", "upc.exe", "uplay.exe", "rockstarlauncher.exe", "launcher.exe", "launcherpatcher.exe", "playgtav.exe", "socialclubhelper.exe",
-    "minecraftlauncher.exe", "minecraft.exe", "lunar client.exe", "badlion client.exe", "prismlauncher.exe", "curseforge.exe", "robloxplayerlauncher.exe", "robloxstudiobeta.exe", "hoyoplay.exe", "faceit.exe", "itch.exe", "playnite.desktopapp.exe",
-    "playnite.fullscreenapp.exe", "start_protected_game.exe", "easyanticheat_eos.exe", "crashreportclient.exe", "unitycrashhandler64.exe", "fivem.exe", "overwolf.exe", "overwolfbrowser.exe", "medal.exe", "medalencoder.exe",
+    // around games
+    "robloxstudiobeta.exe", "easyanticheat_eos.exe", "crashreportclient.exe", "unitycrashhandler64.exe", "overwolfbrowser.exe", "medal.exe", "medalencoder.exe",
     // chat, music, video, recording, work
     "discord.exe", "discordptb.exe", "discordcanary.exe", "vesktop.exe", "teamspeak.exe", "ts3client_win64.exe", "slack.exe", "teams.exe", "ms-teams.exe", "zoom.exe", "telegram.exe", "whatsapp.exe", "signal.exe", "skype.exe", "spotify.exe", "vlc.exe",
     "mpv.exe", "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe", "potplayermini64.exe", "plex.exe", "stremio.exe", "stremio-shell-ng.exe", "netflix.exe", "kodi.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "streamlabs desktop.exe", "nvidia app.exe",
@@ -151,7 +156,12 @@ pub fn known(exe: &str) -> Option<&'static str> {
 }
 
 pub fn never(exe: &str) -> bool {
-    NEVER.contains(&exe)
+    NEVER.contains(&exe) || launcher(exe)
+}
+
+/// Does this program only start others?
+pub fn launcher(exe: &str) -> bool {
+    LAUNCHERS.contains(&exe) || exe == "explorer.exe"
 }
 
 /// Java runs many things; its window says whether it's Minecraft.
@@ -193,11 +203,27 @@ fn inside(path: &Path, folder: &str) -> bool {
     f.len() > 3 && norm(&path.to_string_lossy()).starts_with(&(f + "\\"))
 }
 
-fn epic(path: &Path, lists: &Path) -> Option<String> {
-    std::fs::read_dir(lists).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "item")).find_map(|f| {
+/// Everything Epic's launcher has installed: where, and what it's called.
+fn epic_list(lists: &Path) -> Vec<(String, String)> {
+    let files = std::fs::read_dir(lists).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "item"));
+    let one = |f: std::fs::DirEntry| {
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()?;
-        inside(path, v["InstallLocation"].as_str()?).then(|| v["DisplayName"].as_str().map(String::from))?
-    })
+        Some((v["InstallLocation"].as_str()?.to_string(), v["DisplayName"].as_str()?.to_string()))
+    };
+    files.filter_map(one).collect()
+}
+
+fn epic_lists() -> PathBuf {
+    std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("Epic\\EpicGamesLauncher\\Data\\Manifests")).unwrap_or_default()
+}
+
+fn epic(path: &Path, lists: &Path) -> Option<String> {
+    epic_list(lists).into_iter().find(|(d, _)| inside(path, d)).map(|x| x.1)
+}
+
+/// Where Epic's launcher has installed a game.
+pub fn epic_folders(game: &str) -> Vec<PathBuf> {
+    epic_list(&epic_lists()).into_iter().filter(|(_, n)| tidy(n) == game).map(|(d, _)| PathBuf::from(d)).collect()
 }
 
 pub fn reg_text(root: HKEY, key: &str, value: &str) -> Option<String> {
@@ -264,8 +290,7 @@ fn kind(path: &str, exe: &str) -> Kind {
         return Kind::Game(n.into());
     }
     let p = Path::new(path);
-    let lists = std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("Epic\\EpicGamesLauncher\\Data\\Manifests")).unwrap_or_default();
-    if let Some(n) = steam(p).or_else(|| epic(p, &lists)).or_else(|| gog(p)).or_else(|| xbox(p)) {
+    if let Some(n) = steam(p).or_else(|| epic(p, &epic_lists())).or_else(|| gog(p)).or_else(|| xbox(p)) {
         return Kind::Game(tidy(&n));
     }
     // "BootstrapPackagedGame" and the like say nothing; the file's name says more.
@@ -318,15 +343,23 @@ impl Found {
 }
 
 impl Games {
-    /// The game in front right now.
     fn now(&self, lib: &Library) -> Option<Found> {
+        self.playing(lib).map(|p| p.0)
+    }
+
+    /// The game in front right now, and its window.
+    pub fn playing(&self, lib: &Library) -> Option<(Found, apps::Front)> {
         let f = apps::front()?;
-        let found = |game: String| Some(Found { game, path: f.path.clone() }).filter(|f| !f.game.is_empty());
+        let g = self.which(&f, lib).filter(|g| !g.is_empty())?;
+        Some((Found { game: g, path: f.path.clone() }, f))
+    }
+
+    fn which(&self, f: &apps::Front, lib: &Library) -> Option<String> {
         if let Some(g) = lib.program(&f.exe) {
-            return found(g); // the user said what it is; "" = not a game
+            return Some(g); // the user said what it is; "" = not a game
         }
         if minecraft(&f.exe, &f.title) {
-            return found("Minecraft".into());
+            return Some("Minecraft".into());
         }
         let k = self.kinds.lock().unwrap().get(&f.path).cloned();
         let k = k.unwrap_or_else(|| {
@@ -335,10 +368,18 @@ impl Games {
             k
         });
         match k {
-            Kind::Game(g) => found(g),
-            Kind::Maybe(g) if f.full && !matches!(f.exe.as_str(), "javaw.exe" | "java.exe") => found(g),
+            Kind::Game(g) => Some(g),
+            Kind::Maybe(g) if f.full && !matches!(f.exe.as_str(), "javaw.exe" | "java.exe") => Some(g),
             _ => None,
         }
+    }
+
+    /// Was this game in front around that time? Then it's what the recording shows.
+    pub fn shown(&self, lib: &Library, g: &Found, at: f64) -> bool {
+        // The user may have given it another name since.
+        let same = |game: &str, path: &str| game == g.game || !path.is_empty() && path == g.path;
+        (util::qpc_secs() - at < 2.0 && self.now(lib).is_some_and(|f| same(&f.game, &f.path)))
+            || self.seen.lock().unwrap().iter().any(|o| same(&o.game, &o.path) && at > o.from - 5.0 && at < o.to + 5.0)
     }
 
     fn note(&self, f: Option<Found>, from: f64, to: f64) {
@@ -392,14 +433,22 @@ impl Games {
 }
 
 /// Look every few seconds what's in front. Costs next to nothing.
-pub fn watch(app: Arc<App>) {
+pub fn watch(app: Arc<App>, proxy: tao::event_loop::EventLoopProxy<crate::UserEvent>) {
     std::thread::spawn(move || {
         let mut last = util::qpc_secs();
         loop {
             std::thread::sleep(Duration::from_secs(4));
             let now = util::qpc_secs();
-            if app.cfg.lock().unwrap().detect_games {
-                app.games.note(app.games.now(&app.lib), last.max(now - 8.0), now);
+            let (detect, auto) = {
+                let c = app.cfg.lock().unwrap();
+                (c.detect_games, c.auto.on)
+            };
+            if detect || auto {
+                let p = app.games.playing(&app.lib);
+                if let (true, Some((g, f))) = (auto, &p) {
+                    crate::auto::playing(&app, &proxy, g, f);
+                }
+                app.games.note(p.map(|p| p.0), last.max(now - 8.0), now);
             }
             last = now;
         }

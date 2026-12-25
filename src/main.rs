@@ -21,10 +21,12 @@ mod recorder;
 mod render;
 mod share;
 mod shot;
+mod sign;
 mod social;
 mod socket;
 mod sound;
 mod toast;
+mod trouble;
 mod ui;
 mod uninstall;
 mod update;
@@ -59,9 +61,9 @@ pub enum UserEvent {
     OpenUi,
     Quit,
     Js(String),
-    /// The new clips, and what happened in them if Rewind saved them by itself.
-    ClipSaved(Vec<String>, Option<String>),
-    SaveFailed(String),
+    /// The new clips; `Own` if Rewind saved them by itself.
+    ClipSaved(Vec<String>, Option<auto::Own>),
+    SaveFailed(String, bool),
     ConfigChanged,
     /// The window's title bar should match the theme.
     Chrome(Value),
@@ -72,7 +74,7 @@ pub enum UserEvent {
     TestPopup,
     /// News from friends; a click opens the window at `goto`.
     Popup { title: String, text: String, secs: f32, goto: String },
-    /// Open the window at a page ("updates", "chat/<id>", "clip/<id>"…).
+    /// Open the window at a page ("updates", "highlights", "mine/<clip>", "chat/<id>"…).
     GoTo(String),
 }
 
@@ -128,8 +130,12 @@ fn tooltip(cfg: &config::Config, hotkey_ok: bool) -> String {
 }
 
 fn main() {
-    // Commands the installer and uninstaller run; they don't start Rewind itself.
+    // What Rewind, its installer and its uninstaller run; none of it starts Rewind itself.
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == auto::eyes::FLAG) {
+        auto::eyes::main();
+        return;
+    }
     if args.iter().any(|a| a == "--cleanup") {
         uninstall::cleanup_cli();
         return;
@@ -213,8 +219,8 @@ fn main() {
     archive::schedule(app.clone(), proxy.clone());
     chat::run(app.clone(), proxy.clone());
     inbox::run(app.clone(), proxy.clone());
-    games::watch(app.clone());
-    auto::apply(&app, &proxy);
+    games::watch(app.clone(), proxy.clone());
+    auto::prepare(&app);
 
     // Tray icon and menu.
     let menu = Menu::new();
@@ -293,7 +299,7 @@ fn main() {
         };
         match event {
             Event::UserEvent(UserEvent::Mark(at)) => {
-                app.rec.mark(at, "");
+                app.rec.mark(recorder::Moment { at, ..Default::default() });
                 if app.in_front() {
                     notify(&window, "window.__event('marked',null)".into());
                 } else {
@@ -302,42 +308,57 @@ fn main() {
             }
             Event::UserEvent(UserEvent::SaveClip(pressed, own)) => {
                 match &own {
-                    Some(_) => sound::play(),
-                    None => app.auto.forget(),
+                    Some(o) => auto::chime(o),
+                    None => app.auto.saved_by_hand(if cur.clip_seconds == 0 { f64::MIN } else { pressed - cur.clip_seconds as f64 }, pressed),
                 }
                 let (app, p) = (app.clone(), proxy.clone());
                 let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saving clip...")));
                 notify(&window, "window.__event('saving',null)".into());
                 std::thread::spawn(move || {
                     let cfg = app.cfg.lock().unwrap().clone();
-                    let mut game = app.games.of_clip(&cfg, &app.lib, pressed);
-                    // The game said itself what happened, so it's clear which one it was.
-                    if own.is_some() && cfg.detect_games && game.as_ref().is_none_or(|g| g.game != auto::GAME) {
-                        game = Some(games::Found { game: auto::GAME.into(), path: String::new() });
+                    // Rewind's own clips are about a certain game, whatever was in front since.
+                    let game = own.as_ref().map(|o| o.game.clone()).or_else(|| app.games.of_clip(&cfg, &app.lib, pressed));
+                    let name = cfg.lab("name_by_game").then(|| format!("{} {}", game.as_ref().map(|g| g.game.as_str()).unwrap_or("Clip"), &util::local_stamp()[..16]));
+                    let wish = recorder::Wish { from: own.as_ref().map(|o| o.from), name, game: game.clone(), auto: own.is_some() };
+                    let r = app.rec.save_clip(pressed, &wish, &app.lib);
+                    if let Some(o) = &own {
+                        app.auto.saved(o, r.is_ok());
                     }
-                    let why = own.as_ref().map(|o| o.why.clone());
-                    let name = match (cfg.lab("name_by_game"), &why) {
-                        (true, w) => Some(format!("{} {}{}", game.as_ref().map(|g| g.game.as_str()).unwrap_or("Clip"), &util::local_stamp()[..16], w.as_ref().map(|w| format!(" {w}")).unwrap_or_default())),
-                        (false, w) => w.clone(),
-                    };
-                    let _ = p.send_event(match app.rec.save_clip(pressed, own.map(|o| o.from), name.as_deref(), game.clone(), &app.lib) {
+                    let ok = r.is_ok();
+                    let auto = own.is_some();
+                    let _ = p.send_event(match r {
                         Ok(names) => {
                             if let Some(g) = &game {
                                 games::keep_icon(&app.lib.games, g);
                             }
-                            UserEvent::ClipSaved(names, why)
+                            UserEvent::ClipSaved(names, own)
                         }
-                        Err(e) => UserEvent::SaveFailed(e.to_string()),
+                        Err(e) => UserEvent::SaveFailed(e.to_string(), auto),
                     });
+                    if ok && auto {
+                        auto::tidy_up(&app);
+                    }
                 });
             }
-            Event::UserEvent(UserEvent::ClipSaved(names, why)) => {
+            Event::UserEvent(UserEvent::ClipSaved(names, Some(own))) => {
+                // Clips nobody asked for stay on this PC until somebody shares them.
+                let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saved a highlight of {}", own.game.game)));
+                notify(&window, "window.__event('library',null)".into());
+                if let Some(say) = &own.say {
+                    notify(&window, format!("window.__event('clipSaved',{})", json!(say)));
+                    let (p, clip) = (proxy.clone(), names.first().cloned().unwrap_or_default());
+                    let click = move || {
+                        let _ = p.send_event(UserEvent::GoTo(format!("mine/{clip}")));
+                    };
+                    popup(true, say, &own.game.game, 3.5, Some(Box::new(click)));
+                }
+            }
+            Event::UserEvent(UserEvent::ClipSaved(names, None)) => {
                 let titles: Vec<&str> = names.iter().map(|n| n.trim_end_matches(".mp4")).collect();
                 let _ = tray.set_tooltip(Some(format!("{APP_NAME}: saved \"{}\"", titles.join("\", \""))));
                 let clip = names.first().map(|n| app.lib.meta(n)).unwrap_or_default();
-                // Clips nobody asked for stay on this PC until somebody shares them.
-                let upload = why.is_none() && cur.auto_upload && cur.upload_target != "none";
-                let head = why.as_ref().map(|w| format!("{w}! Rewind clipped it")).unwrap_or_else(|| toast::clipped(cur.clip_seconds, clip.duration));
+                let upload = cur.auto_upload && cur.upload_target != "none";
+                let head = toast::clipped(cur.clip_seconds, clip.duration);
                 let text = match (upload, names.len(), clip.game) {
                     (true, ..) => format!("Uploading it to {}", share::site(&cur.upload_target)),
                     (_, 2.., _) => "One clip for each monitor".into(),
@@ -354,7 +375,13 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::SaveFailed(err)) => {
+            // Nobody waits for this one, so it's only written down.
+            Event::UserEvent(UserEvent::SaveFailed(err, true)) => {
+                util::log(&format!("saving a highlight failed: {err}"));
+                let _ = tray.set_tooltip(Some(format!("{APP_NAME}: couldn't save a highlight: {err}")));
+                notify(&window, "window.__event('library',null)".into());
+            }
+            Event::UserEvent(UserEvent::SaveFailed(err, false)) => {
                 util::log(&format!("saving a clip failed: {err}"));
                 let _ = tray.set_tooltip(Some(format!("{APP_NAME}: couldn't save clip: {err}")));
                 error(&window, &format!("The clip wasn't saved: {err}"));
@@ -453,9 +480,12 @@ fn main() {
                 if kept {
                     config::save(&util::data_dir(), &c);
                 }
+                let auto = c.auto != cur.auto;
                 cur = c.clone();
                 drop(c);
-                auto::apply(&app, &proxy);
+                if auto {
+                    auto::prepare(&app);
+                }
                 if let Some(w) = &window {
                     w.keep_out_of_pictures(cur.lab("hide_window"));
                 }

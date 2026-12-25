@@ -6,7 +6,7 @@ SamplerState smp : register(s0);
 cbuffer Params : register(b0) {
     float4 uvm;      // turns an upright position into the grabbed image's own orientation
     float4 uvo;      // xy: offset for the above
-    float4 taps;     // x: samples per axis when shrinking.  yz: size of one output pixel
+    float4 taps;     // x: samples per axis when shrinking.  yz: size of one output pixel.  w: 1 = BT.601
 };
 
 struct V { float4 pos : SV_Position; float2 p : TEXCOORD0; };
@@ -31,8 +31,8 @@ float4 ps_screen(V i) : SV_Target {
 
 float4 ps_cursor(V i) : SV_Target { return tex.SampleLevel(smp, i.p, 0); }
 
-// RGB -> Y and CbCr planes: BT.709, 8-bit, video range.
-float luma_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+// RGB -> Y and CbCr planes: 8-bit, video range, BT.709 (or BT.601).
+float luma_of(float3 c) { return dot(c, taps.w > 0 ? float3(0.299, 0.587, 0.114) : float3(0.2126, 0.7152, 0.0722)); }
 
 float ps_y(V i) : SV_Target {
     return (16 + 219 * luma_of(tex.SampleLevel(smp, i.p, 0).rgb)) / 255;
@@ -44,5 +44,5 @@ float2 ps_uv(V i) : SV_Target {
     tex.GetDimensions(w, h);
     float3 c = 0.5 * (tex.SampleLevel(smp, i.p - float2(1.0 / w, 0), 0).rgb + tex.SampleLevel(smp, i.p, 0).rgb);
     float y = luma_of(c);
-    return (128 + 224 * (float2(c.b, c.r) - y) / float2(1.8556, 1.5748)) / 255;
+    return (128 + 224 * (float2(c.b, c.r) - y) / (taps.w > 0 ? float2(1.772, 1.402) : float2(1.8556, 1.5748))) / 255;
 }

@@ -12,7 +12,7 @@
 
 use std::fs::File;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,33 +28,68 @@ pub const RATE: u32 = 48_000;
 
 pub struct AudioRing {
     pub channels: u16,
+    path: PathBuf,
     inner: Mutex<Inner>,
 }
 
 struct Inner {
     file: File,
+    /// How many files this ring had: each size needs a new one.
+    files: u32,
     cap: u64,            // capacity in frames
     origin: Option<u64>, // QPC time (100ns) of frame index 0
     written: u64,        // absolute index of the next frame to write
     valid_from: u64,     // frames before this index are silence
 }
 
+/// A file that's gone as soon as nobody has it open any more.
+fn ring_file(path: &Path, seconds: u64) -> std::io::Result<File> {
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(true).custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    // Windows leaves "temporary" files in memory for as long as it can. Fine for minutes, not for hours.
+    if seconds <= 400 {
+        o.attributes(FILE_ATTRIBUTE_TEMPORARY);
+    }
+    o.open(path)
+}
+
 impl AudioRing {
     pub fn new(path: &Path, channels: u16, seconds: u64) -> std::io::Result<Self> {
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .attributes(FILE_ATTRIBUTE_TEMPORARY)
-            .open(path)?;
-        Ok(Self {
-            channels,
-            inner: Mutex::new(Inner { file, cap: RATE as u64 * seconds, origin: None, written: 0, valid_from: 0 }),
-        })
+        let inner = Inner { file: ring_file(path, seconds)?, files: 1, cap: RATE as u64 * seconds, origin: None, written: 0, valid_from: 0 };
+        Ok(Self { channels, path: path.into(), inner: Mutex::new(inner) })
+    }
+
+    /// Hold more or fewer seconds from now on. What still fits stays.
+    pub fn resize(&self, seconds: u64) -> std::io::Result<()> {
+        let mut r = self.inner.lock().unwrap();
+        let cap = RATE as u64 * seconds;
+        if cap == r.cap {
+            return Ok(());
+        }
+        let file = ring_file(&self.path.with_extension(format!("{}.pcm", r.files)), seconds)?;
+        r.files += 1;
+        let fb = self.frame_bytes();
+        let mut i = r.written.saturating_sub(cap.min(r.cap)).max(r.valid_from);
+        let mut buf = vec![0u8; 1 << 20];
+        while i < r.written {
+            // As far as neither the old nor the new ring begins again.
+            let n = (r.written - i).min(r.cap - i % r.cap).min(cap - i % cap).min(buf.len() as u64 / fb);
+            let part = &mut buf[..(n * fb) as usize];
+            let mut got = 0;
+            while got < part.len() {
+                match r.file.seek_read(&mut part[got..], i % r.cap * fb + got as u64)? {
+                    0 => break,
+                    k => got += k,
+                }
+            }
+            part[got..].fill(0);
+            file.seek_write(part, i % cap * fb)?;
+            i += n;
+        }
+        (r.file, r.cap) = (file, cap);
+        Ok(())
     }
 
     fn frame_bytes(&self) -> u64 {
@@ -138,8 +173,8 @@ impl AudioRing {
 
 pub enum Source {
     Mic,
-    /// One app (and its child processes).
-    App(u32),
+    /// One app (and the programs it started), and what it's called.
+    App(u32, String),
 }
 
 /// Capture forever (until `stop`), reconnecting on device changes and errors.
@@ -148,15 +183,22 @@ pub fn spawn_capture(ring: Arc<AudioRing>, src: Source, stop: Arc<AtomicBool>) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
+        let mut told = None;
         while !stop.load(Ordering::Relaxed) {
+            let began = Instant::now();
             let res = unsafe {
-                match src {
+                match &src {
                     Source::Mic => capture_mic(&ring, &stop),
-                    Source::App(pid) => capture_process(&ring, pid, true, &stop),
+                    Source::App(pid, _) => capture_process(&ring, *pid, &stop),
                 }
             };
             if let Err(e) = res {
-                eprintln!("audio capture error: {e}");
+                // Once for each kind of error: there may simply be no microphone, for hours.
+                if told != Some(e.code()) || began.elapsed() > Duration::from_secs(60) {
+                    told = Some(e.code());
+                    let who = if let Source::App(_, name) = &src { name } else { "the microphone" };
+                    crate::util::log(&format!("no sound from {who}: {e}"));
+                }
                 for _ in 0..20 {
                     if stop.load(Ordering::Relaxed) {
                         return;
@@ -268,17 +310,13 @@ struct BlobVariant {
     data: *mut u8,
 }
 
-unsafe fn activate_process_loopback(pid: u32, include: bool) -> windows::core::Result<IAudioClient> {
+unsafe fn activate_process_loopback(pid: u32) -> windows::core::Result<IAudioClient> {
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                 TargetProcessId: pid,
-                ProcessLoopbackMode: if include {
-                    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
-                } else {
-                    PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
-                },
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
             },
         },
     };
@@ -307,8 +345,8 @@ unsafe fn activate_process_loopback(pid: u32, include: bool) -> windows::core::R
     unk.ok_or_else(|| windows::core::Error::from(HRESULT(0x8000_4005u32 as i32)))?.cast()
 }
 
-unsafe fn capture_process(ring: &AudioRing, pid: u32, include: bool, stop: &AtomicBool) -> windows::core::Result<()> {
-    let client = activate_process_loopback(pid, include)?;
+unsafe fn capture_process(ring: &AudioRing, pid: u32, stop: &AtomicBool) -> windows::core::Result<()> {
+    let client = activate_process_loopback(pid)?;
     let fmt = pcm_format(ring.channels);
     let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
     client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &fmt, None)?;
@@ -358,4 +396,40 @@ pub fn write_range(path: &Path, rings: &[Arc<AudioRing>], start_hns: u64, frames
     }
     f.flush()?;
     Ok(peak)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rings_grow_and_shrink() {
+        let ring = AudioRing::new(&std::env::temp_dir().join(format!("rewind-ring-{}.pcm", std::process::id())), 2, 3).unwrap();
+        let (sound, second) = (|i: u64| (i % 30_011) as i16 + 1, RATE as u64);
+        let push = |from: u64, to: u64| {
+            for p in (from * second..to * second).step_by(480) {
+                let s: Vec<i16> = (p..p + 480).flat_map(|i| [sound(i), -sound(i)]).collect();
+                ring.push(5_000_000 + p * 10_000_000 / second, Some(&s), 480);
+            }
+        };
+        // Is the sound there between two seconds, or is it silent?
+        let is = |from: u64, to: u64, there: bool| {
+            let s = ring.read(5_000_000 + from * 10_000_000, (to - from) * second);
+            (from * second..to * second).zip(s.chunks_exact(2)).all(|(i, s)| if there { s == [sound(i), -sound(i)] } else { s == [0, 0] })
+        };
+        push(0, 5);
+        assert!(is(2, 5, true) && is(0, 2, false));
+        ring.resize(10).unwrap();
+        assert!(is(2, 5, true) && is(0, 2, false), "right after it grew");
+        push(5, 11);
+        assert!(is(2, 11, true));
+        push(11, 13);
+        assert!(is(3, 13, true) && is(0, 3, false));
+        ring.resize(2).unwrap();
+        assert!(is(11, 13, true) && is(5, 11, false));
+        push(13, 14);
+        assert!(is(12, 14, true) && is(10, 12, false));
+        ring.resize(2).unwrap();
+        assert!(is(12, 14, true));
+    }
 }

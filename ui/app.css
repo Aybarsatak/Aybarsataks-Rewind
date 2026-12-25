@@ -265,3 +265,15 @@ body:has(#edframe) #jobs{top:60px;bottom:auto;left:auto;right:12px}
 .gifv{width:100%;aspect-ratio:16/9;object-fit:contain;background:#000;display:block;margin:0 0 14px}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
 .looks{display:flex;flex-wrap:wrap;gap:12px;margin:0 0 20px}.lookb{flex:1 1 360px;min-width:0;display:flex;align-items:center;gap:12px;padding:10px 10px 10px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
 .lookb:has(.pics){padding-left:10px}.lookb .pics{display:flex;gap:6px;flex:none}.lookb .pics button{width:92px;height:52px;padding:0;border:0;overflow:hidden;background:var(--line)}.lookb img{width:100%;height:100%;object-fit:cover;display:block}.lookb b,.lookb small{display:block}.lookb small{color:var(--muted);margin-top:2px}.lookb .grow{min-width:0}
+
+/* automatic clips */
+.mk .i{width:11px;height:11px;margin:0 3px 0 -1px;display:inline-block;vertical-align:-1.5px}.mk.hi .i path{fill:currentColor;stroke:none}.mk.hi.new{background:var(--accent);color:var(--on-accent)}
+.rev{background:var(--accent-weak)}.rev b{white-space:nowrap}
+.onoff{display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer;white-space:nowrap}
+.gss{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:10px}
+.gs{background:var(--panel);border:1px solid var(--line);border-radius:var(--rl);padding:12px 14px 14px 12px;cursor:pointer;min-width:0;transition:border-color var(--ease),background var(--ease)}.gs:hover{border-color:var(--line2);background:var(--raised)}
+.gs header{display:flex;align-items:center;gap:12px}.gs header b{display:block;font-weight:600}.gs.idle .gp{opacity:.6}
+.gs small,.gdt small{display:block;color:var(--muted);font-size:.78rem;min-height:1.45em}.gs small.live,.gdt small.live{color:var(--ok)}.gs small.bad,.gdt small.bad{color:var(--bad)}
+.gs .chips{margin-top:11px}.chip.on{color:var(--accent);border-color:var(--accent-line);background:var(--accent-weak)}
+.supb b,.gms .box b{display:block;margin-bottom:4px}.supb{margin-top:0}.gms .box p{max-width:92ch;margin:0}.supb button{margin-top:12px}
+.gdt{display:flex;align-items:center;gap:12px;margin:0 0 12px}.gdl h3{font-size:.95rem;margin:20px 0 4px}.gdl ul{margin:6px 0 0;padding-left:18px;color:var(--muted);line-height:1.6}.gdl .sr{min-height:44px;padding:7px 0}.gdl .sr .l{min-width:120px}.gdl p{margin:0 0 10px}

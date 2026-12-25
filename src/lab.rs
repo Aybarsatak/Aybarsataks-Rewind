@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn best_part_of_a_clip() {
-        let m = |l: &[f64]| l.iter().map(|a| Mark { at: *a, text: "Kill".into() }).collect::<Vec<_>>();
+        let m = |l: &[f64]| l.iter().map(|a| Mark { at: *a, text: "Kill".into(), kind: "kill".into() }).collect::<Vec<_>>();
         assert_eq!(best(8.0, &m(&[2.0]), &[]), (0.0, 8.0));
         assert_eq!(best(120.0, &m(&[10.0, 60.0, 66.0, 71.0]), &[(100.0, 30.0)]), (55.0, 74.0));
         assert_eq!(best(120.0, &m(&[119.0]), &[]), (114.0, 120.0));

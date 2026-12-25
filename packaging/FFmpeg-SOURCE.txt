@@ -1,4 +1,4 @@
-ffmpeg.exe in this folder is an unmodified copy of:
+ffmpeg.exe in this folder is an unmodified copy (apart from a digital signature, if it has one) of:
 
   FFmpeg 64-bit static Windows build from www.gyan.dev
   Version: 9.1-full_build-www.gyan.dev

@@ -28,6 +28,7 @@
 #lanes{grid-area:lanes;overflow:auto;position:relative;background:var(--bg)}#lanes:focus-visible{outline:none}
 #inner{position:relative;min-height:100%;min-width:100%}
 #ruler{position:sticky;left:0;top:0;height:26px;display:block;z-index:5;background:var(--panel);cursor:pointer}
+#moms{position:sticky;top:26px;height:0;z-index:5}#moms i{position:absolute;top:-13px;width:9px;height:13px;margin-left:-4px;background:var(--accent);clip-path:polygon(62% 0,8% 58%,44% 58%,34% 100%,92% 38%,54% 38%);cursor:pointer}#moms i::after{content:"";position:absolute;inset:0}
 .ln{position:relative;height:34px;border-bottom:1px solid var(--line)}.ln.main{height:62px;background:var(--panel)}
 .ln .tip{position:sticky;left:14px;display:inline-block;line-height:33px;color:var(--dim);font-size:.79rem;pointer-events:none}.ln.main .tip{line-height:61px}
 .bk{position:absolute;top:3px;bottom:3px;border:1px solid var(--line2);background:var(--seg-a) left center/auto 100% repeat-x;overflow:hidden;cursor:grab;border-radius:var(--r);font-size:.75rem;color:var(--text);display:flex;align-items:flex-start}

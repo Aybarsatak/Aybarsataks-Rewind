@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use serde_json::Value;
-use windows::core::{w, BOOL};
+use windows::core::{w, BOOL, HSTRING};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -89,7 +89,9 @@ unsafe fn open(title: &str, text: &str, look: &Look, secs: f32, click: Option<Bo
     if click.is_none() {
         ex |= WS_EX_TRANSPARENT;
     }
-    let made = CreateWindowExW(ex, w!("RewindPopup"), w!("Rewind"), WS_POPUP, pos.x, pos.y, size.cx, size.cy, None, None, Some(instance), None);
+    // Its name is what a screen reader reads out.
+    let name = HSTRING::from(format!("{title}. {text}"));
+    let made = CreateWindowExW(ex, w!("RewindPopup"), &name, WS_POPUP, pos.x, pos.y, size.cx, size.cy, None, None, Some(instance), None);
     let mut animate = BOOL(1);
     let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut animate as *mut BOOL as _), Default::default());
     let shown = Shown { hwnd: made.clone().unwrap_or_default(), pos, size, dc, bmp, since: std::time::Instant::now(), secs, fade: if animate.as_bool() { 0.16 } else { 0.0 }, click };

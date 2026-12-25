@@ -95,13 +95,17 @@ pub struct Config {
     /// Find out which game a new clip belongs to.
     pub detect_games: bool,
 
+    // ----- clips that save themselves -----
+    pub auto: Auto,
+    /// Until version 4.1: how many kills in a row in Counter-Strike 2 were worth a clip.
+    #[serde(skip_serializing)]
+    pub auto_kills: u32,
+
     // ----- extra clip settings -----
     /// The extras that are switched on, by name.
     pub lab: BTreeMap<String, bool>,
     /// A shortcut that marks the moment without saving a clip.
     pub mark_hotkey: String,
-    /// How many kills in a row are worth a clip.
-    pub auto_kills: u32,
     /// How big a file for Discord may be, in MB.
     pub discord_mb: u32,
 
@@ -115,6 +119,66 @@ pub struct Config {
     pub feedback_email: String,
     /// Theme, colors and layout. Owned by the page; Rust only stores it.
     pub ui: Value,
+}
+
+/// Clips Rewind saves by itself when something happens in a game.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Auto {
+    pub on: bool,
+    /// How many seconds a clip shows before and after what happened.
+    pub before: u32,
+    pub after: u32,
+    /// Moments that are at most this many seconds apart go into one clip.
+    pub combine: u32,
+    /// So many seconds have to pass before the next clip, unless something better happens.
+    pub cooldown: u32,
+    /// "all" (pop-up and sound), "popup", "after" (one pop-up when the game was closed) or "none".
+    pub notify: String,
+    /// The most space these clips may take, in GB; the oldest go to the Recycle Bin. 0 = no limit.
+    pub max_gb: u32,
+    /// In every game: a clip when the microphone hears that the player gets loud.
+    pub loud: bool,
+    /// What's different for a game, by its id in assets/games.json.
+    pub games: BTreeMap<String, AutoGame>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct AutoGame {
+    pub on: Option<bool>,
+    /// Which moments are worth a clip, if it's not what assets/games.json says.
+    pub events: BTreeMap<String, bool>,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+    pub cooldown: Option<u32>,
+    /// Words to look for on the screen.
+    pub words: Vec<String>,
+}
+
+impl Default for Auto {
+    fn default() -> Self {
+        Self { on: false, before: 12, after: 6, combine: 15, cooldown: 0, notify: "all".into(), max_gb: 10, loud: false, games: BTreeMap::new() }
+    }
+}
+
+impl Auto {
+    fn sanitize(&mut self) {
+        let (before, after, cooldown) = (|s: &mut u32| *s = (*s).clamp(3, 60), |s: &mut u32| *s = (*s).clamp(2, 60), |s: &mut u32| *s = (*s).min(600));
+        before(&mut self.before);
+        after(&mut self.after);
+        cooldown(&mut self.cooldown);
+        self.combine = self.combine.min(60);
+        self.max_gb = self.max_gb.min(2000);
+        one_of(&mut self.notify, &["all", "popup", "after", "none"]);
+        for g in self.games.values_mut() {
+            g.before.iter_mut().for_each(before);
+            g.after.iter_mut().for_each(after);
+            g.cooldown.iter_mut().for_each(cooldown);
+            g.words = g.words.iter().map(|w| w.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect::<String>()).filter(|w| w.chars().filter(|c| c.is_alphanumeric()).count() > 1).take(20).collect();
+        }
+        self.games.retain(|_, g| *g != AutoGame::default());
+    }
 }
 
 impl Default for Config {
@@ -175,6 +239,7 @@ impl Default for Config {
             detect_games: true,
             lab: BTreeMap::new(),
             mark_hotkey: String::new(),
+            auto: Auto::default(),
             auto_kills: 3,
             discord_mb: 20,
             start_with_windows: true,
@@ -237,7 +302,20 @@ impl Config {
         self.medal_public = false;
         one_of(&mut self.medal_privacy, &["unlisted", "public", "private"]);
         self.sound_volume = self.sound_volume.min(100);
-        self.auto_kills = self.auto_kills.clamp(2, 5);
+        // It used to be one of the extras, and only for Counter-Strike 2.
+        if self.lab.remove("auto_cs2") == Some(true) {
+            self.auto.on = true;
+            let g = self.auto.games.entry("cs2".into()).or_default();
+            g.on = Some(true);
+            for (n, k) in [(2, "double"), (3, "triple"), (4, "quad"), (5, "ace")] {
+                g.events.insert(k.into(), n >= self.auto_kills);
+            }
+            for k in ["defuse", "match"] {
+                g.events.insert(k.into(), false);
+            }
+        }
+        self.auto_kills = 3;
+        self.auto.sanitize();
         if self.discord_mb != 50 {
             self.discord_mb = 20;
         }
@@ -296,15 +374,24 @@ mod tests {
         assert_eq!(read(r#"{"medal_public": true, "medal_privacy": "private"}"#).medal_privacy, "private");
         // None of the extras switches itself on.
         let c = read(r#"{"hotkey": "F9", "clip_seconds": 300, "something_old": [1]}"#);
-        assert!(c.lab.is_empty() && !c.lab("auto_cs2") && c.mark_hotkey.is_empty());
+        assert!(c.lab.is_empty() && !c.auto.on && c.mark_hotkey.is_empty());
         assert_eq!((c.hotkey.as_str(), c.clip_seconds), ("F9", 300));
         assert!(!serde_json::to_string(&c).unwrap().contains("medal_public"));
+        // Until 4.0 only Counter-Strike 2 was clipped by itself. What was chosen there stays.
+        let c = read(r#"{"lab": {"auto_cs2": true, "gif": true}, "auto_kills": 4}"#);
+        let g = &c.auto.games["cs2"];
+        assert!(c.auto.on && g.on == Some(true) && c.lab("gif") && !c.lab.contains_key("auto_cs2"));
+        assert_eq!(["double", "triple", "quad", "ace", "match"].map(|k| g.events[k]), [false, false, true, true, false]);
+        assert_eq!(read(&serde_json::to_string(&c).unwrap()), c, "it stays like that the next time");
+        assert!(!read(r#"{"lab": {"auto_cs2": false}, "auto_kills": 4}"#).auto.on);
     }
 
     #[test]
     fn nonsense_becomes_something_usable() {
-        let c = read(r#"{"fps": 144, "resolution": 9000, "discord_mb": 7, "auto_kills": 40, "medal_privacy": "everyone", "upload_target": "x", "archive_months": 1}"#);
-        assert_eq!((c.fps, c.resolution, c.discord_mb, c.auto_kills, c.archive_months), (60, 1080, 20, 5, 6));
+        let c = read(r#"{"fps": 144, "resolution": 9000, "discord_mb": 7, "auto_kills": 40, "auto": {"before": 900, "after": 0, "combine": 99, "notify": "loudly", "games": {"cs2": {}, "x": {"before": 1, "words": ["  you   win ", "!", "a"]}}}, "medal_privacy": "everyone", "upload_target": "x", "archive_months": 1}"#);
+        assert_eq!((c.fps, c.resolution, c.discord_mb, c.archive_months), (60, 1080, 20, 6));
+        assert_eq!((c.auto.before, c.auto.after, c.auto.combine, c.auto.notify.as_str(), c.auto.games.len()), (60, 2, 60, "all", 1));
+        assert_eq!((c.auto.games["x"].before, c.auto.games["x"].words.clone()), (Some(3), vec!["you win".to_string()]));
         assert_eq!((c.medal_privacy.as_str(), c.upload_target.as_str(), c.client_id.len()), ("unlisted", "medal", 36));
     }
 }

@@ -8,6 +8,8 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::grab::Colors;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Encoder {
     Nvidia,
@@ -23,8 +25,9 @@ use Encoder::*;
 pub enum Feed {
     /// FFmpeg's own zero-copy grabber, for a plain monitor (its output number).
     Desktop(u32),
-    /// Rewind's grabber (see grab.rs), as raw frames through a pipe.
-    Raw { w: u32, h: u32 },
+    /// Rewind's grabber (see grab.rs), as raw frames through a pipe. `twin`: in place of
+    /// FFmpeg's, so the video should be of the same kind, and both join into one clip.
+    Raw { w: u32, h: u32, twin: bool },
 }
 
 impl Feed {
@@ -39,7 +42,9 @@ impl Feed {
 pub const CHOICES: [&str; 5] = ["auto", "nvidia", "amd", "intel", "cpu"];
 
 /// Says exactly which colors a picture has, so players show them right.
-use crate::render::SDR_TAGS as COLORS;
+use crate::render::SDR_TAGS;
+/// What NVIDIA's encoder makes of the screen's own pixels.
+const SCREEN_TAGS: &[&str] = &["-color_range", "tv", "-colorspace", "bt470bg", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"];
 
 impl Encoder {
     pub fn id(self) -> &'static str {
@@ -64,6 +69,24 @@ impl Encoder {
         [Nvidia, Amd, Intel, Cpu].into_iter().find(|e| e.id() == s)
     }
 
+    /// Can Rewind's grabber make exactly the kind of video that FFmpeg's makes with this
+    /// encoder? Known for NVIDIA only.
+    pub fn has_twin(self) -> bool {
+        self == Nvidia
+    }
+
+    /// The colors Rewind's own grabber should make for this encoder.
+    pub fn colors(self, feed: &Feed) -> Colors {
+        match feed {
+            Feed::Raw { twin: true, .. } if self.has_twin() => Colors::Bt601,
+            _ => Colors::Bt709,
+        }
+    }
+
+    fn tags(self, feed: &Feed) -> &'static [&'static str] {
+        if self.colors(feed) == Colors::Bt601 { SCREEN_TAGS } else { SDR_TAGS }
+    }
+
     /// Everything FFmpeg needs before the encoder: the input, and filters for it.
     pub fn input_args(self, feed: &Feed, fps: u32) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
@@ -80,11 +103,11 @@ impl Encoder {
                     v.extend(["-vf".into(), f.into()]);
                 }
             }
-            Feed::Raw { w, h } => {
+            Feed::Raw { w, h, .. } => {
                 v.extend(["-threads", "1", "-probesize", "32", "-analyzeduration", "0"].map(String::from));
                 // Without these, FFmpeg "converts" every frame from unknown colors to the
                 // same ones, which costs a whole processor core.
-                v.extend(COLORS.iter().map(|s| s.to_string()));
+                v.extend(self.tags(feed).iter().map(|s| s.to_string()));
                 v.extend(["-f", "rawvideo", "-pixel_format", "nv12"].map(String::from));
                 v.extend(["-video_size".into(), format!("{w}x{h}"), "-framerate".into(), fps.to_string()]);
                 v.extend(["-i", "pipe:0", "-fps_mode", "passthrough"].map(String::from));
@@ -109,7 +132,7 @@ impl Encoder {
             Cpu => vec!["-c:v", "libx264", "-preset", "superfast", "-profile:v", "high", "-crf", &qs, "-pix_fmt", "yuv420p"],
         };
         if let Feed::Raw { .. } = feed {
-            a.extend(COLORS);
+            a.extend(self.tags(feed));
         }
         let g = fps.to_string();
         let mut v: Vec<String> = a.into_iter().map(String::from).collect();
@@ -190,7 +213,9 @@ pub fn resolve(choice: &str, feed: &Feed) -> Encoder {
         return e;
     }
     let _one = DETECTING.lock().unwrap();
-    if let Some(e) = FOUND.lock().unwrap()[feed.kind()] {
+    let found = *FOUND.lock().unwrap();
+    // A graphics card that takes FFmpeg's own pictures takes ordinary ones as well.
+    if let Some(e) = found[feed.kind()].or(found[0].filter(|e| *e != Cpu)) {
         return e;
     }
     let order = order();
@@ -211,9 +236,28 @@ pub fn resolve(choice: &str, feed: &Feed) -> Encoder {
     order[0]
 }
 
+/// What was found doesn't work any more (another driver, say): look again next time.
+pub fn forget() {
+    *FOUND.lock().unwrap() = [None; 2];
+}
+
+/// While `now` stands in for the graphics card's own encoder: does that one work again?
+/// Then it's found again next time.
+pub fn recovered(now: Encoder) -> bool {
+    let best = order()[0];
+    if best == now {
+        return true; // it does already
+    }
+    let ok = works(best, &Feed::Raw { w: 1280, h: 720, twin: false }) == Some(true);
+    if ok {
+        forget();
+    }
+    ok
+}
+
 /// The encoder for exports and conversions.
 pub fn for_export(choice: &str) -> Encoder {
-    resolve(choice, &Feed::Raw { w: 1280, h: 720 })
+    resolve(choice, &Feed::Raw { w: 1280, h: 720, twin: false })
 }
 
 /// The graphics card's brand first, then the other GPU encoders, then the CPU.
@@ -241,7 +285,7 @@ fn works(e: Encoder, feed: &Feed) -> Option<bool> {
         Feed::Desktop(_) => {
             c.args(e.input_args(feed, 30));
         }
-        Feed::Raw { w, h } => {
+        Feed::Raw { w, h, .. } => {
             c.args(["-f", "lavfi", "-i"]).arg(format!("color=black:s={w}x{h}:r=30,format=nv12"));
         }
     }
